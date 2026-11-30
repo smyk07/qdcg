@@ -14,17 +14,18 @@ jobs:
       fail-fast: false
 
       matrix:
-        build_type: [Debug]
-
         include:
           - os: windows-latest
             cpp_compiler: cl
+            build_type: Debug
 
           - os: ubuntu-latest
             cpp_compiler: g++
+            build_type: Debug
 
           - os: ubuntu-latest
             cpp_compiler: clang++
+            build_type: Debug
 
     steps:
       - uses: actions/checkout@v4
