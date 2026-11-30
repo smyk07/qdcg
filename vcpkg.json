@@ -1,0 +1,11 @@
+{
+  "name": "qdcg",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "doctest",
+    "abseil",
+    "protobuf",
+    "openssl",
+    "tree-sitter-cli"
+  ]
+}
