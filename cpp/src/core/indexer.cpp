@@ -6,10 +6,11 @@
 
 #include "core/lang/ts/tsextractor.hpp"
 
-#include <atomic>
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <print>
 #include <thread>
@@ -210,15 +211,9 @@ Graph build_graph_from_repo(const std::filesystem::path &repo) {
 }
 
 std::string now_iso8601() {
-  std::time_t now = std::time(nullptr);
-  std::tm utc_tm{};
-
-  gmtime_r(&now, &utc_tm);
-
-  std::ostringstream oss;
-  oss << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%SZ");
-
-  return oss.str();
+  auto now = std::chrono::floor<std::chrono::seconds>(
+      std::chrono::system_clock::now());
+  return std::format("{:%Y-%m-%dT%H:%M:%SZ}", now);
 }
 
 } // namespace

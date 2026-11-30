@@ -3,7 +3,9 @@
 #include "core/snapshot.hpp"
 
 #include <exception>
+#include <fstream>
 #include <print>
+#include <string>
 
 using namespace qdcg::core;
 
@@ -42,23 +44,44 @@ Args parse(int argc, char **argv) {
 }
 
 std::string current_git_head(const std::filesystem::path &repo) {
-  auto cmd = "git -C " + repo.string() + " rev-parse HEAD 2>/dev/null";
-  FILE *p = popen(cmd.c_str(), "r");
+  auto git_dir = repo / ".git";
 
-  if (!p)
+  std::ifstream head(git_dir / "HEAD");
+  if (!head)
     return {};
 
-  char buf[64] = {};
+  std::string line;
+  std::getline(head, line);
 
-  std::fgets(buf, sizeof(buf), p);
-  pclose(p);
+  if (line.size() >= 40 && line.find(':') == std::string::npos) {
+    return line.substr(0, 40);
+  }
 
-  std::string s(buf);
+  constexpr std::string_view prefix = "ref: ";
+  if (!line.starts_with(prefix))
+    return {};
 
-  while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
-    s.pop_back();
+  std::string ref = line.substr(prefix.size());
 
-  return s;
+  if (std::ifstream ref_file(git_dir / ref); ref_file) {
+    std::string hash;
+    std::getline(ref_file, hash);
+
+    if (hash.size() >= 40)
+      return hash.substr(0, 40);
+  }
+
+  if (std::ifstream packed(git_dir / "packed-refs"); packed) {
+    std::string pline;
+
+    while (std::getline(packed, pline)) {
+      if (pline.size() > 41 && pline[40] == ' ' && pline.substr(41) == ref) {
+        return pline.substr(0, 40);
+      }
+    }
+  }
+
+  return {};
 }
 
 int cmd_build(const Args &a) {
