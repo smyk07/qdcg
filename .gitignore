@@ -6,3 +6,5 @@ authors
 build/
 build-release/
 compile_commands.json
+
+Dockerfile

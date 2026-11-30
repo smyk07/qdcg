@@ -26,7 +26,8 @@ endif()
 
 # packages
 
-find_package(Protobuf REQUIRED CONFIG)
+find_package(absl  REQUIRED)
+find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
@@ -114,6 +115,10 @@ target_link_libraries(qdcg-core
 
         tree-sitter
         tree-sitter-python
+
+    PRIVATE
+        absl::log
+        absl::check
 )
 
 target_compile_options(qdcg-core PRIVATE

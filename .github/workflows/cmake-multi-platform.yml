@@ -1,0 +1,56 @@
+name: Debug Build and Test on Windows and Linux
+
+on:
+  push:
+    branches: ["dev"]
+  pull_request:
+    branches: ["dev"]
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+
+      matrix:
+        build_type: [Debug]
+
+        include:
+          - os: windows-latest
+            cpp_compiler: cl
+
+          - os: ubuntu-latest
+            cpp_compiler: g++
+
+          - os: ubuntu-latest
+            cpp_compiler: clang++
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set reusable strings
+        id: strings
+        shell: bash
+        run: |
+          echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
+
+      - name: Configure CMake
+        run: >
+          cmake -B ${{ steps.strings.outputs.build-output-dir }}
+          -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -S ${{ github.workspace }}
+
+      - name: Build
+        run: >
+          cmake --build ${{ steps.strings.outputs.build-output-dir }}
+          --config ${{ matrix.build_type }}
+
+      - name: Test
+        working-directory: ${{ github.workspace }}
+        run: >
+          ctest --build-config ${{ matrix.build_type }}
+          --test-dir ${{ steps.strings.outputs.build-output-dir }}
+          --output-on-failure
