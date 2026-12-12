@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import json
+import os
+import signal
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from qdcg.ipc import IPC
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def worker_binary() -> Path:
+    configured = os.environ.get("QDCG_WORKER")
+    if configured:
+        return Path(configured)
+
+    name = "qdcg-worker.exe" if os.name == "nt" else "qdcg-worker"
+    candidates = [
+        ROOT / "build" / "bin" / name,
+        ROOT / "build" / "bin" / "Debug" / name,
+        ROOT / "build" / "bin" / "Release" / name,
+    ]
+
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+
+    return candidates[0]
+
+
+WORKER = worker_binary()
+
+
+@unittest.skipUnless(WORKER.exists(), f"qdcg-worker not found: {WORKER}")
+class IPCTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.addCleanup(self._temp.cleanup)
+
+    def project(self, name: str) -> Path:
+        path = self.root / name
+        path.mkdir()
+        return path
+
+    def client(self, project: Path, idle_timeout: int = 5) -> IPC:
+        client = IPC(
+            worker_bin=WORKER,
+            project_dir=project,
+            idle_timeout=idle_timeout,
+            start_timeout=10.0,
+            request_timeout=10.0,
+        )
+        self.addCleanup(self._shutdown, client, project)
+        return client
+
+    def _shutdown(self, client: IPC, project: Path) -> None:
+        if not (project / ".qdcg" / "worker.json").exists():
+            return
+
+        try:
+            client.request("shutdown")
+        except Exception:
+            pass
+
+    def _endpoint(self, project: Path) -> dict:
+        path = project / ".qdcg" / "worker.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def _kill(self, pid: int) -> None:
+        if os.name == "nt":
+            os.kill(pid, signal.SIGTERM)
+        else:
+            os.kill(pid, signal.SIGKILL)
+
+    def _wait_removed(self, path: Path, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while path.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        self.assertFalse(path.exists(), f"file was not removed: {path}")
+
+    def test_same_project_reuses_worker(self) -> None:
+        project = self.project("same")
+        client = self.client(project)
+
+        ping = client.request("ping")
+        status = client.request("status")
+
+        self.assertTrue(ping["status"])
+        self.assertTrue(status["status"])
+        self.assertGreater(status["results"]["requests"], ping["results"]["requests"])
+        self.assertIn("pid", self._endpoint(project))
+
+        self.assertTrue((project / ".qdcg" / "worker.json").is_file())
+        self.assertTrue((project / ".qdcg" / "worker.lock").is_file())
+        self.assertTrue((project / ".qdcg" / "qdcg.log").is_file())
+
+        shutdown = client.request("shutdown")
+        self.assertTrue(shutdown["status"])
+        self._wait_removed(project / ".qdcg" / "worker.json")
+
+    def test_query_request_forwards_context_arguments(self) -> None:
+        project = self.project("query")
+        client = self.client(project)
+
+        response = client.request(
+            "query",
+            qop="find_def",
+            symbol="target",
+            context=2,
+        )
+
+        self.assertTrue(response["status"])
+        self.assertEqual(
+            response["results"],
+            {
+                "qop": "find_def",
+                "symbol": "target",
+                "context": 2,
+            },
+        )
+
+    def test_different_projects_use_different_workers(self) -> None:
+        first_project = self.project("first")
+        second_project = self.project("second")
+
+        first = self.client(first_project)
+        second = self.client(second_project)
+
+        self.assertTrue(first.request("ping")["status"])
+        self.assertTrue(second.request("ping")["status"])
+
+        first_pid = self._endpoint(first_project)["pid"]
+        second_pid = self._endpoint(second_project)["pid"]
+
+        self.assertNotEqual(first_pid, second_pid)
+
+    def test_stale_endpoint_starts_replacement(self) -> None:
+        project = self.project("stale")
+        client = self.client(project)
+
+        self.assertTrue(client.request("ping")["status"])
+        old_pid = self._endpoint(project)["pid"]
+        self._kill(old_pid)
+        time.sleep(0.5)
+
+        response = client.request("ping")
+
+        self.assertTrue(response["status"])
+        self.assertNotEqual(self._endpoint(project)["pid"], old_pid)
+
+    def test_idle_timeout_removes_endpoint(self) -> None:
+        project = self.project("idle")
+        client = self.client(project, idle_timeout=1)
+
+        client.request("ping")
+        endpoint_file = project / ".qdcg" / "worker.json"
+        self.assertTrue(endpoint_file.exists())
+
+        self._wait_removed(endpoint_file, timeout=10.0)

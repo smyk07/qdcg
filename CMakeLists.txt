@@ -46,6 +46,23 @@ FetchContent_Declare(tree-sitter-python
 )
 FetchContent_MakeAvailable(tree-sitter-python)
 
+FetchContent_Declare(
+    asio
+    GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
+    GIT_TAG        asio-1-38-2
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(asio)
+
+add_library(asio_lib INTERFACE)
+target_include_directories(asio_lib INTERFACE "${asio_SOURCE_DIR}/asio/include")
+target_compile_definitions(asio_lib INTERFACE ASIO_STANDALONE)
+
+target_link_libraries(asio_lib INTERFACE Threads::Threads)
+if(WIN32)
+    target_link_libraries(asio_lib INTERFACE ws2_32 wsock32)
+endif()
+
 if(QDCG_BUILD_TESTS)
     FetchContent_Declare(doctest
         GIT_REPOSITORY https://github.com/doctest/doctest.git
@@ -109,6 +126,7 @@ target_link_libraries(qdcg-core
     PRIVATE
         absl::log
         absl::check
+        asio_lib
 )
 
 target_compile_options(qdcg-core PRIVATE
@@ -156,6 +174,22 @@ target_compile_options(qdcg-query PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
 )
 
+# worker executable
+
+add_executable(qdcg-worker cpp/apps/worker.cpp)
+
+target_link_libraries(qdcg-worker PRIVATE qdcg-core asio_lib)
+
+target_compile_options(qdcg-worker PRIVATE
+    $<$<AND:$<CONFIG:Debug>,$<CXX_COMPILER_ID:GNU,Clang>>:
+        -O0 -g3 -fno-omit-frame-pointer -fno-inline-functions>
+
+    $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU,Clang>>:
+        -O2 -g0>
+
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
+)
+
 # tests
 
 enable_testing()
@@ -165,7 +199,7 @@ file(GLOB_RECURSE QDCG_TEST_SRCS CONFIGURE_DEPENDS
 )
 
 add_executable(qdcg-tests ${QDCG_TEST_SRCS})
-target_link_libraries(qdcg-tests PRIVATE qdcg-core doctest::doctest)
+target_link_libraries(qdcg-tests PRIVATE qdcg-core doctest::doctest asio_lib)
 
 target_compile_options(qdcg-tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-O0 -g3 -fno-omit-frame-pointer -fno-inline-functions>
