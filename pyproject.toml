@@ -13,6 +13,30 @@ qdcg = "qdcg.cli:main"
 requires = ["scikit-build-core>=1.1"]
 build-backend = "scikit_build_core.build"
 
+[tool.cibuildwheel]
+build = "cp313-*"
+skip = ["*-win32", "*-manylinux_i686", "*-musllinux_*"]
+
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+
+[tool.cibuildwheel.linux]
+before-all = [
+    "dnf install -y protobuf-devel protobuf-compiler abseil-cpp-devel openssl-devel ninja-build",
+]
+repair-wheel-command = "auditwheel repair -w {dest_dir} {wheel}"
+
+[tool.cibuildwheel.macos]
+before-all = [
+    "brew install protobuf abseil openssl@3 ninja",
+]
+environment = { CMAKE_PREFIX_PATH = "$(brew --prefix)" }
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}"
+
+[tool.cibuildwheel.windows]
+environment = { VCPKG_ROOT = "C:/vcpkg", VCPKG_TARGET_TRIPLET = "x64-windows-static-md" }
+repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel}"
+
 [tool.scikit-build]
 wheel.packages = ["src/qdcg"]
 cmake.args = [
@@ -20,3 +44,8 @@ cmake.args = [
     "-DQDCG_BUILD_TESTS=OFF",
     "-DQDCG_WERROR=OFF",
 ]
+
+[tool.scikit-build.cmake.define]
+protobuf_MODULE_COMPATIBLE = "ON"
+ABSL_MSVC_STATIC_RUNTIME = "ON"
+BUILD_SHARED_LIBS = "OFF"
