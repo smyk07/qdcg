@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <print>
 #include <string>
+#include <string_view>
 
 using namespace qdcg::core;
 
@@ -28,6 +29,7 @@ std::pair<const Graph, const QueryRequest> parse(int argc, char **argv) {
     std::println(stderr, "  --op OP           Query op: find_def, find_refs, call_graph, etc.");
     std::println(stderr, "  --symbol SYM      Symbol or path argument for the op.");
     std::println(stderr, "  --context N       Snippet context lines (default: 0)");
+    std::println(stderr, "  --list-queries    List available query operations and exit.");
     // clang-format on
 
     std::exit(2);
@@ -104,6 +106,11 @@ std::pair<const Graph, const QueryRequest> parse(int argc, char **argv) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+  if (argc == 2 && std::string_view(argv[1]) == "--list-queries") {
+    std::println("{}", get_all_queries());
+    return 0;
+  }
+
   auto [g, q] = parse(argc, argv);
 
   nlohmann::ordered_json res = QueryEngine(g).exec_query(q);

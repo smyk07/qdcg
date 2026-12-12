@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +15,25 @@ def default_worker_path() -> Path:
         return Path(configured)
 
     name = "qdcg-worker.exe" if os.name == "nt" else "qdcg-worker"
+
+    bundled = Path(__file__).resolve().parent / "bin" / name
+    if bundled.exists():
+        return bundled
+
+    found = shutil.which(name)
+    if found:
+        return Path(found)
+
+    root = Path(__file__).resolve().parents[2]
+    return root / "build" / "bin" / name
+
+
+def default_query_path() -> Path:
+    configured = os.environ.get("QDCG_QUERY")
+    if configured:
+        return Path(configured)
+
+    name = "qdcg-query.exe" if os.name == "nt" else "qdcg-query"
 
     bundled = Path(__file__).resolve().parent / "bin" / name
     if bundled.exists():
@@ -64,6 +84,36 @@ def add_worker_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def run_list_queries() -> int:
+    query_bin = default_query_path()
+
+    if not query_bin.exists():
+        print(
+            f"qdcg: query binary not found: {query_bin}\n"
+            "Build it with: cmake --build build --target qdcg-query",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        result = subprocess.run(
+            [str(query_bin), "--list-queries"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except OSError as exc:
+        print(f"qdcg: {exc}", file=sys.stderr)
+        return 1
+
+    if result.returncode != 0:
+        print(result.stderr or "qdcg: could not list queries", file=sys.stderr)
+        return result.returncode
+
+    print(result.stdout, end="")
+    return 0
+
+
 def run_worker_op(args: argparse.Namespace) -> int:
     ipc = IPC(
         worker_bin=args.worker_bin,
@@ -94,21 +144,27 @@ def run_worker_op(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+
     parser = argparse.ArgumentParser(
         prog="qdcg",
         description="Queryable Directed Code Graph: Interface for Agents and Users",
     )
 
-    subparsers = parser.add_subparsers(
-        dest="command",
-        required=True,
+    parser.add_argument(
+        "--list-queries",
+        action="store_true",
+        help="list available query operations and exit",
     )
+
+    subparsers = parser.add_subparsers(dest="command")
 
     # index sub-command
     index_parser = subparsers.add_parser(
         "index",
-        help="temporary help, pls update me",
-        description="temporary desc, pls update me",
+        help="build or refresh the repository index",
+        description="Build or update QDCG snapshots for a repository.",
     )
     add_worker_options(index_parser)
     index_parser.set_defaults(func=run_worker_op)
@@ -116,20 +172,20 @@ def main(argv: list[str] | None = None) -> int:
     # query sub-command
     query_parser = subparsers.add_parser(
         "query",
-        help="temporary help, pls update me",
-        description="temporary desc, pls update me",
+        help="run a structural code query",
+        description="Query definitions, references, call graphs, or file context.",
     )
 
     query_parser.add_argument(
         "qop",
         type=str,
-        help="temporary help, pls update me",
+        help=f"query operation: run {parser.prog} --list-queries to learn more.",
     )
 
     query_parser.add_argument(
         "symbol",
         type=str,
-        help="temporary help, pls update me",
+        help="symbol name, qualified name, or file path, depending on the operation",
     )
 
     query_parser.add_argument(
@@ -137,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         "--context",
         type=int,
         default=0,
-        help="temporary help, pls update me",
+        help="snippet lines: -1 disables, 0 matching line only, >0 adds context",
     )
 
     add_worker_options(query_parser)
@@ -146,29 +202,35 @@ def main(argv: list[str] | None = None) -> int:
     # worker related sub-commands
     worker_ping_parser = subparsers.add_parser(
         "ping",
-        help="temporary help, pls update me",
-        description="temporary desc, pls update me",
+        help="check whether the project worker is running",
+        description="Send a ping to the project worker.",
     )
     add_worker_options(worker_ping_parser)
     worker_ping_parser.set_defaults(func=run_worker_op)
 
     worker_status_parser = subparsers.add_parser(
         "status",
-        help="temporary help, pls update me",
-        description="temporary desc, pls update me",
+        help="show worker status",
+        description="Show the worker request count and format version.",
     )
     add_worker_options(worker_status_parser)
     worker_status_parser.set_defaults(func=run_worker_op)
 
     worker_shutdown_parser = subparsers.add_parser(
         "shutdown",
-        help="temporary help, pls update me",
-        description="temporary desc, pls update me",
+        help="stop the project worker",
+        description="Stop the worker and remove its endpoint file.",
     )
     add_worker_options(worker_shutdown_parser)
     worker_shutdown_parser.set_defaults(func=run_worker_op)
 
     args = parser.parse_args(argv)
+
+    if args.list_queries:
+        return run_list_queries()
+
+    if args.command is None:
+        parser.error("the following arguments are required: command")
 
     return args.func(args)
 

@@ -24,4 +24,6 @@ public:
   [[nodiscard]] nlohmann::ordered_json exec_query(const QueryRequest &q) const;
 };
 
+std::string get_all_queries();
+
 } // namespace qdcg::core

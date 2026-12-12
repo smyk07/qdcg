@@ -93,6 +93,9 @@ Build behavior:
 `qdcg` is the Python-facing CLI. It automatically starts a detached `qdcg-worker` for the selected repository and sends queries over authenticated loopback TCP. Workers are persistent for the session and may outlive the CLI command that started them.
 
 ```bash
+# List available query operations
+uv run qdcg --list-queries
+
 # Build or refresh the graph through the worker
 uv run qdcg index --repo /path/to/repo
 
@@ -138,6 +141,11 @@ The CLI currently prints raw pretty JSON. Human/TTY formatting is not implemente
 ## One-shot querying
 
 `qdcg-query` is a one-shot query binary. It loads the current snapshot from the manifest unless `--snapshot` is provided.
+
+```bash
+# List supported query operations
+./build/bin/qdcg-query --list-queries
+```
 
 ```bash
 # Find a definition by qualified name, then fall back to fuzzy name matching

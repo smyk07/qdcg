@@ -611,3 +611,12 @@ TEST_CASE("file_context: multiple files are separated correctly") {
   CHECK(rb["results"]["nodes"][0]["name"] == "fb");
   CHECK(rb["results"]["nodes"][0]["qualified_name"] == "b.fb");
 }
+
+TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
+  const std::string queries = get_all_queries();
+
+  CHECK(queries.contains("find_def: "));
+  CHECK(queries.contains("find_refs: "));
+  CHECK(queries.contains("call_graph: "));
+  CHECK(queries.contains("file_context: "));
+}
