@@ -1,4 +1,4 @@
-name: Debug Build and Test on Windows and Linux
+name: Debug Build and Test on Windows, Linux and macOS
 
 on:
   push:
@@ -34,6 +34,10 @@ jobs:
             cpp_compiler: clang++
             build_type: Debug
 
+          - os: macos-latest
+            cpp_compiler: clang++
+            build_type: Debug
+
     steps:
       - uses: actions/checkout@v4
 
@@ -42,6 +46,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y doctest-dev libabsl-dev protobuf-compiler libprotobuf-dev libssl-dev tree-sitter-cli
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install abseil doctest ninja openssl@3 protobuf tree-sitter-cli
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
@@ -79,14 +88,29 @@ jobs:
         shell: bash
         run: |
           echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            echo "cmake-prefix-path=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+            echo "openssl-root-dir=$(brew --prefix openssl@3)" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmake-prefix-path=" >> "$GITHUB_OUTPUT"
+            echo "openssl-root-dir=" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${VCPKG_ROOT:-}" ]; then
+            echo "vcpkg-toolchain=$(printf '%s' "$VCPKG_ROOT" | tr '\\' '/')/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_OUTPUT"
+          else
+            echo "vcpkg-toolchain=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Configure CMake
+        env:
+          CMAKE_PREFIX_PATH: ${{ steps.strings.outputs.cmake-prefix-path }}
+          OPENSSL_ROOT_DIR: ${{ steps.strings.outputs.openssl-root-dir }}
         run: >
           cmake -B ${{ steps.strings.outputs.build-output-dir }}
           -G Ninja
           -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          ${{ runner.os == 'Windows' && format('-DCMAKE_TOOLCHAIN_FILE={0}/scripts/buildsystems/vcpkg.cmake', env.VCPKG_ROOT) || '' }}
+          ${{ steps.strings.outputs.vcpkg-toolchain != '' && format('-DCMAKE_TOOLCHAIN_FILE={0}', steps.strings.outputs.vcpkg-toolchain) || '' }}
           -S ${{ github.workspace }}
 
       - name: Build (C++)
@@ -99,6 +123,7 @@ jobs:
         run: >
           ctest --build-config ${{ matrix.build_type }}
           --test-dir ${{ steps.strings.outputs.build-output-dir }}
+          --timeout 120
           --output-on-failure
 
       - name: Setup uv (Python)
@@ -106,7 +131,12 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.13"
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
 
       - name: Test (Python)
         working-directory: ${{ github.workspace }}
-        run: uv run python -m unittest discover -s tests -v
+        env:
+          PYTHONPATH: src
+        run: uv run --no-project python -m unittest discover -s tests -v

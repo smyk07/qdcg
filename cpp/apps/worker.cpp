@@ -49,11 +49,9 @@ public:
   template <typename... Args>
   void log(LogKind k, std::format_string<Args...> fmt,
            Args &&...args) noexcept {
-    auto now = std::chrono::zoned_time{std::chrono::current_zone(),
-                                       std::chrono::system_clock::now()};
-    auto time_str = std::format(
-        "{:%H::%M::%S}",
-        std::chrono::floor<std::chrono::seconds>(now.get_local_time()));
+    auto now = std::chrono::floor<std::chrono::seconds>(
+        std::chrono::system_clock::now());
+    auto time_str = std::format("{:%H::%M::%S}", now);
 
     auto msg = std::format(fmt, std::forward<Args>(args)...);
 

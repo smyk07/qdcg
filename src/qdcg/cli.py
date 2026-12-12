@@ -16,7 +16,7 @@ def default_worker_path() -> Path:
 
     name = "qdcg-worker.exe" if os.name == "nt" else "qdcg-worker"
 
-    bundled = Path(__file__).resolve().parent / "bin" / name
+    bundled = Path(__file__).resolve().parent / "_bin" / name
     if bundled.exists():
         return bundled
 
@@ -24,8 +24,19 @@ def default_worker_path() -> Path:
     if found:
         return Path(found)
 
-    root = Path(__file__).resolve().parents[2]
-    return root / "build" / "bin" / name
+    repo_root = Path(__file__).resolve().parents[2]
+    dev = repo_root / "build" / "bin" / name
+    if dev.exists():
+        return dev
+
+    raise FileNotFoundError(
+        f"qdcg-worker not found. Looked in:\n"
+        f"  {bundled}  (wheel)\n"
+        f"  PATH        (system install)\n"
+        f"  {dev}  (dev build)\n"
+        f"Build the C++ side with `cmake -G Ninja -B cpp/build && "
+        f"cmake --build cpp/build`, or set QDCG_WORKER to an explicit path."
+    )
 
 
 def default_query_path() -> Path:
