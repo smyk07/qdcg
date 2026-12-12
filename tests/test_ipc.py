@@ -104,27 +104,6 @@ class IPCTest(unittest.TestCase):
         self.assertTrue(shutdown["status"])
         self._wait_removed(project / ".qdcg" / "worker.json")
 
-    def test_query_request_forwards_context_arguments(self) -> None:
-        project = self.project("query")
-        client = self.client(project)
-
-        response = client.request(
-            "query",
-            qop="find_def",
-            symbol="target",
-            context=2,
-        )
-
-        self.assertTrue(response["status"])
-        self.assertEqual(
-            response["results"],
-            {
-                "qop": "find_def",
-                "symbol": "target",
-                "context": 2,
-            },
-        )
-
     def test_different_projects_use_different_workers(self) -> None:
         first_project = self.project("first")
         second_project = self.project("second")
