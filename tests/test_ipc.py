@@ -59,13 +59,20 @@ class IPCTest(unittest.TestCase):
         return client
 
     def _shutdown(self, client: IPC, project: Path) -> None:
-        if not (project / ".qdcg" / "worker.json").exists():
-            return
+        endpoint = project / ".qdcg" / "worker.json"
 
-        try:
-            client.request("shutdown")
-        except Exception:
-            pass
+        if endpoint.exists():
+            try:
+                client.request("shutdown")
+            except Exception:
+                pass
+
+            self._wait_removed(endpoint)
+
+        # Windows will not allow the temp directory to be removed while the
+        # worker still holds qdcg.log open. Unlinking it also acts as a
+        # process-exit barrier, since Windows requires all handles closed.
+        self._wait_unlinked(project / ".qdcg" / "qdcg.log")
 
     def _endpoint(self, project: Path) -> dict:
         path = project / ".qdcg" / "worker.json"
@@ -83,6 +90,21 @@ class IPCTest(unittest.TestCase):
             time.sleep(0.05)
 
         self.assertFalse(path.exists(), f"file was not removed: {path}")
+
+    def _wait_unlinked(self, path: Path, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+
+        while path.exists() and time.monotonic() < deadline:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                return
+            except OSError:
+                time.sleep(0.05)
+            else:
+                return
+
+        self.assertFalse(path.exists(), f"file is still locked: {path}")
 
     def test_same_project_reuses_worker(self) -> None:
         project = self.project("same")
