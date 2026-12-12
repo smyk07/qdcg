@@ -49,6 +49,12 @@ if(QDCG_STATIC_RELEASE AND NOT MSVC AND NOT APPLE)
     )
 endif()
 
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+else()
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+endif()
+
 # dependencies
 
 find_package(absl REQUIRED)
@@ -215,3 +221,8 @@ foreach(_qdcg_target IN LISTS QDCG_EXECUTABLES)
     target_link_libraries(${_qdcg_target} PRIVATE qdcg-release-link-flags)
 endforeach()
 unset(_qdcg_target)
+
+install(TARGETS qdcg-query qdcg-worker
+    DESTINATION qdcg/_bin
+    COMPONENT qdcg-binaries
+)

@@ -10,5 +10,9 @@ dependencies = []
 qdcg = "qdcg.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.8.0,<0.9.0"]
-build-backend = "uv_build"
+requires = ["scikit-build-core>=1.1"]
+build-backend = "scikit_build_core.build"
+
+[tool.scikit-build]
+wheel.packages = ["src/qdcg"]
+cmake.args = ["-DCMAKE_BUILD_TYPE=Release"]
