@@ -22,19 +22,22 @@ manylinux-aarch64-image = "manylinux_2_28"
 
 [tool.cibuildwheel.linux]
 before-all = [
+    "dnf install -y dnf-plugins-core",
+    "dnf config-manager --set-enabled powertools",
+    "dnf install -y epel-release",
     "dnf install -y protobuf-devel protobuf-compiler abseil-cpp-devel openssl-devel ninja-build",
 ]
 repair-wheel-command = "auditwheel repair -w {dest_dir} {wheel}"
 
 [tool.cibuildwheel.macos]
 before-all = [
-    "brew install protobuf abseil openssl@3 ninja",
+    "brew install protobuf abseil openssl@3 ninja tree-sitter-cli",
 ]
-environment = { CMAKE_PREFIX_PATH = "$(brew --prefix)" }
+environment = { CMAKE_PREFIX_PATH = "$(brew --prefix)", CMAKE_ARGS = "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0", MACOSX_DEPLOYMENT_TARGET = "15.0" }
 repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}"
 
 [tool.cibuildwheel.windows]
-environment = { VCPKG_ROOT = "C:/vcpkg", VCPKG_TARGET_TRIPLET = "x64-windows-static-md" }
+environment = { VCPKG_ROOT = "C:/vcpkg", CMAKE_ARGS = "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static-md" }
 repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel}"
 
 [tool.scikit-build]
@@ -46,6 +49,4 @@ cmake.args = [
 ]
 
 [tool.scikit-build.cmake.define]
-protobuf_MODULE_COMPATIBLE = "ON"
-ABSL_MSVC_STATIC_RUNTIME = "ON"
 BUILD_SHARED_LIBS = "OFF"

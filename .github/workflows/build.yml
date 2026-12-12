@@ -5,6 +5,13 @@ on:
     types: [published]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: write
+
+env:
+  VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json,readwrite"
+
 jobs:
   build-wheels:
     name: wheel • ${{ matrix.os }}
@@ -13,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
 
     steps:
       - uses: actions/checkout@v4
@@ -22,17 +29,43 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Configure NuGet credentials for vcpkg binary cache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lines = @(
+            '<?xml version="1.0" encoding="utf-8"?>',
+            '<configuration>',
+            '  <packageSources>',
+            '    <clear />',
+            '    <add key="github" value="https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" />',
+            '  </packageSources>',
+            '  <packageSourceCredentials>',
+            '    <github>',
+            '      <add key="Username" value="${{ github.actor }}" />',
+            '      <add key="ClearTextPassword" value="${{ github.token }}" />',
+            '    </github>',
+            '  </packageSourceCredentials>',
+            '</configuration>'
+          )
+          $lines | Out-File -FilePath "${{ github.workspace }}/NuGet.config" -Encoding utf8
+
       - name: Setup vcpkg
         if: runner.os == 'Windows'
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgDirectory: C:/vcpkg
+          doNotCache: true
 
       - name: Set vcpkg environment
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           "VCPKG_ROOT=C:/vcpkg" >> $env:GITHUB_ENV
+
+      - name: Select newest Xcode
+        if: runner.os == 'macOS'
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.4

@@ -8,6 +8,9 @@
     "nlohmann-json",
     "openssl",
     "protobuf",
-    "tree-sitter-cli"
+    {
+      "name": "tree-sitter-cli",
+      "host": true
+    }
   ]
 }

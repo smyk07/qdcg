@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(qdcg LANGUAGES CXX)
+project(qdcg LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,12 +27,8 @@ option(QDCG_BUILD_TESTS "Build unit tests" ON)
 option(QDCG_WERROR "Treat warnings as errors in Release builds" ON)
 option(QDCG_STATIC_RELEASE "Link Release executables against the static C/C++ runtime" ON)
 
-# MSVC selects the CRT per target rather than through a link flag. Only switch to
-# the static CRT when the dependency set is static too: mixing /MT with vcpkg's
-# dynamic-CRT DLLs (/MD) is undefined behaviour and shows up as Debug assertion
-# dialogs, which block a CI job forever.
 if(QDCG_STATIC_RELEASE AND MSVC)
-    if(VCPKG_TARGET_TRIPLET MATCHES "static")
+    if(VCPKG_TARGET_TRIPLET MATCHES "-static$")
         set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     else()
         message(STATUS
@@ -67,8 +63,14 @@ endif()
 
 # dependencies
 
-find_package(absl REQUIRED)
-find_package(Protobuf REQUIRED)
+find_package(absl CONFIG QUIET)
+
+set(protobuf_MODULE_COMPATIBLE ON)
+find_package(Protobuf CONFIG QUIET)
+if(NOT Protobuf_FOUND)
+    find_package(Protobuf REQUIRED)
+endif()
+
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
@@ -94,9 +96,35 @@ FetchContent_Declare(tree-sitter-python
     GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-python.git
     GIT_TAG        v0.25.0
     GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  qdcg-no-build
     SYSTEM
 )
 FetchContent_MakeAvailable(tree-sitter-python)
+
+set(QDCG_TS_PYTHON_DIR "${tree-sitter-python_SOURCE_DIR}")
+
+add_library(tree-sitter-python
+    ${QDCG_TS_PYTHON_DIR}/src/parser.c
+    ${QDCG_TS_PYTHON_DIR}/src/scanner.c
+)
+
+target_include_directories(tree-sitter-python
+    SYSTEM PRIVATE
+        ${QDCG_TS_PYTHON_DIR}/src
+    SYSTEM INTERFACE
+        ${QDCG_TS_PYTHON_DIR}/bindings/c
+)
+
+target_compile_definitions(tree-sitter-python PRIVATE
+    $<$<CONFIG:Debug>:TREE_SITTER_DEBUG>
+)
+
+set_target_properties(tree-sitter-python PROPERTIES
+    C_STANDARD 11
+    POSITION_INDEPENDENT_CODE ON
+    DEFINE_SYMBOL ""
+)
+
 
 FetchContent_Declare(asio
     URL https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-38-2.tar.gz
@@ -167,13 +195,17 @@ target_link_libraries(qdcg-core
         tree-sitter-python
 
     PRIVATE
-        absl::log
-        absl::check
-
         OpenSSL::Crypto
         Threads::Threads
         asio_lib
 )
+
+foreach(_qdcg_absl_target IN ITEMS absl::log absl::check)
+    if(TARGET ${_qdcg_absl_target})
+        target_link_libraries(qdcg-core PRIVATE ${_qdcg_absl_target})
+    endif()
+endforeach()
+unset(_qdcg_absl_target)
 
 # executables
 
@@ -211,7 +243,6 @@ if(QDCG_BUILD_TESTS)
     else()
         include(doctest)
     endif()
-    # A hung test blocks the whole CI job; fail it instead.
     doctest_discover_tests(qdcg-tests PROPERTIES TIMEOUT 120)
 endif()
 
