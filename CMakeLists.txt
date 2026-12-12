@@ -35,10 +35,10 @@ add_library(qdcg-compile-flags INTERFACE)
 add_library(qdcg::compile-flags ALIAS qdcg-compile-flags)
 
 target_compile_options(qdcg-compile-flags INTERFACE
-    "$<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>"
+    "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic>"
     "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive->"
-    "$<$<AND:$<CXX_COMPILER_ID:GNU,Clang>,$<CONFIG:Debug>>:-fno-omit-frame-pointer>"
-    "$<$<AND:$<CXX_COMPILER_ID:GNU,Clang>,$<CONFIG:Release>,$<BOOL:${QDCG_WERROR}>>:-Werror>"
+    "$<$<AND:$<CXX_COMPILER_ID:GNU,Clang,AppleClang>,$<CONFIG:Debug>>:-fno-omit-frame-pointer>"
+    "$<$<AND:$<CXX_COMPILER_ID:GNU,Clang,AppleClang>,$<CONFIG:Release>,$<BOOL:${QDCG_WERROR}>>:-Werror>"
 )
 
 add_library(qdcg-release-link-flags INTERFACE)

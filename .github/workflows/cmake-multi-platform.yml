@@ -1,4 +1,4 @@
-name: Debug Build and Test on Windows and Linux
+name: Debug Build and Test on Windows, Linux and macOS
 
 on:
   push:
@@ -34,6 +34,10 @@ jobs:
             cpp_compiler: clang++
             build_type: Debug
 
+          - os: macos-latest
+            cpp_compiler: clang++
+            build_type: Debug
+
     steps:
       - uses: actions/checkout@v4
 
@@ -42,6 +46,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y doctest-dev libabsl-dev protobuf-compiler libprotobuf-dev libssl-dev tree-sitter-cli
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install abseil doctest ninja openssl@3 protobuf tree-sitter-cli
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
@@ -79,8 +88,21 @@ jobs:
         shell: bash
         run: |
           echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Homebrew lives outside the default search path (/opt/homebrew on arm64)
+            # and openssl@3 is keg-only, so point CMake at both explicitly.
+            echo "cmake-prefix-path=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+            echo "openssl-root-dir=$(brew --prefix openssl@3)" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmake-prefix-path=" >> "$GITHUB_OUTPUT"
+            echo "openssl-root-dir=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Configure CMake
+        env:
+          # CMake seeds these cache entries from the environment; empty is ignored.
+          CMAKE_PREFIX_PATH: ${{ steps.strings.outputs.cmake-prefix-path }}
+          OPENSSL_ROOT_DIR: ${{ steps.strings.outputs.openssl-root-dir }}
         run: >
           cmake -B ${{ steps.strings.outputs.build-output-dir }}
           -G Ninja
