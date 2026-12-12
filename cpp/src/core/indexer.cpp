@@ -78,8 +78,8 @@ std::uint64_t count_lines(const std::filesystem::path &path) {
 
 bool should_skip(const std::string &rel) {
   static constexpr std::string_view dirs[] = {
-      ".qdcg/", "__pycache__/",  ".git/", ".venv/", "venv/",
-      "env/",   "node_modules/", ".tox/", "build/", "dist/",
+      ".qdcg/", "__pycache__/",  ".git/", ".venv/", "venv/", "env/",
+      ".env/",  "node_modules/", ".tox/", "build/", "dist/",
   };
 
   for (auto d : dirs) {
