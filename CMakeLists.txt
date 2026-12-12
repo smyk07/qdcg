@@ -27,8 +27,18 @@ option(QDCG_BUILD_TESTS "Build unit tests" ON)
 option(QDCG_WERROR "Treat warnings as errors in Release builds" ON)
 option(QDCG_STATIC_RELEASE "Link Release executables against the static C/C++ runtime" ON)
 
+# MSVC selects the CRT per target rather than through a link flag. Only switch to
+# the static CRT when the dependency set is static too: mixing /MT with vcpkg's
+# dynamic-CRT DLLs (/MD) is undefined behaviour and shows up as Debug assertion
+# dialogs, which block a CI job forever.
 if(QDCG_STATIC_RELEASE AND MSVC)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    if(VCPKG_TARGET_TRIPLET MATCHES "static")
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    else()
+        message(STATUS
+            "QDCG_STATIC_RELEASE: keeping the dynamic MSVC CRT to match the "
+            "dependency triplet (use a *-static triplet for a static CRT)")
+    endif()
 endif()
 
 add_library(qdcg-compile-flags INTERFACE)
@@ -201,7 +211,8 @@ if(QDCG_BUILD_TESTS)
     else()
         include(doctest)
     endif()
-    doctest_discover_tests(qdcg-tests)
+    # A hung test blocks the whole CI job; fail it instead.
+    doctest_discover_tests(qdcg-tests PROPERTIES TIMEOUT 120)
 endif()
 
 # shared flags

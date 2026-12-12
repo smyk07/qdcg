@@ -12,9 +12,11 @@
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <format>
 #include <fstream>
 #include <set>
 #include <string>
