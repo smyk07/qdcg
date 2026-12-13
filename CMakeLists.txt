@@ -265,6 +265,6 @@ endforeach()
 unset(_qdcg_target)
 
 install(TARGETS qdcg-query qdcg-worker
-    DESTINATION qdcg/_bin
+    DESTINATION qdcg/bin
     COMPONENT qdcg-binaries
 )

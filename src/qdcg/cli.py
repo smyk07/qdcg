@@ -16,7 +16,7 @@ def default_worker_path() -> Path:
 
     name = "qdcg-worker.exe" if os.name == "nt" else "qdcg-worker"
 
-    bundled = Path(__file__).resolve().parent / "_bin" / name
+    bundled = Path(__file__).resolve().parent / "bin" / name
     if bundled.exists():
         return bundled
 
