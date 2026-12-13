@@ -6,6 +6,8 @@
 #include "core/queries/find_callees.hpp"
 #include "core/queries/find_callers.hpp"
 #include "core/queries/find_def.hpp"
+#include "core/queries/find_importers.hpp"
+#include "core/queries/find_imports.hpp"
 #include "core/queries/find_refs.hpp"
 
 #include <nlohmann/json.hpp>
@@ -46,6 +48,16 @@ constexpr QueryEntry kQueries[] = {
         "find_callees",
         "Find functions directly called by a symbol.",
         &queries::find_callees,
+    },
+    {
+        "find_importers",
+        "Find files that directly import a file or module.",
+        &queries::find_importers,
+    },
+    {
+        "find_imports",
+        "Find files directly imported by a file or module.",
+        &queries::find_imports,
     },
     {
         "call_graph",

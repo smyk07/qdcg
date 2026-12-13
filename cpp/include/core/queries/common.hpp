@@ -19,6 +19,9 @@ nlohmann::json to_json(EdgeKind kind);
 std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
                                               std::string_view symbol);
 
+std::vector<NodeId> resolve_file_candidates(const Graph &graph,
+                                            std::string_view symbol);
+
 std::optional<std::string> get_snippet(const std::string &file_path,
                                        std::uint64_t start_line,
                                        std::uint64_t end_line,

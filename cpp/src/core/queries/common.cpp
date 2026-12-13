@@ -1,6 +1,8 @@
 #include "core/queries/common.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <unordered_set>
 
 #include <fstream>
 #include <sstream>
@@ -59,6 +61,51 @@ std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
   } else {
     auto fuzzy = graph.find_fuzzy(symbol);
     candidates.assign(fuzzy.begin(), fuzzy.end());
+  }
+
+  return candidates;
+}
+
+std::vector<NodeId> resolve_file_candidates(const Graph &graph,
+                                            std::string_view symbol) {
+  std::vector<NodeId> candidates;
+  std::unordered_set<NodeId> seen;
+
+  const auto add_file = [&](NodeId id) {
+    const Node *node = graph.node(id);
+
+    if (!node || node->kind != NodeKind::File)
+      return;
+
+    if (seen.insert(id).second)
+      candidates.push_back(id);
+  };
+
+  const std::string normalized =
+      std::filesystem::path(symbol).lexically_normal().generic_string();
+
+  for (NodeId id : graph.find_exact(normalized))
+    add_file(id);
+
+  if (normalized != symbol) {
+    for (NodeId id : graph.find_exact(symbol))
+      add_file(id);
+  }
+
+  std::string module_path(symbol);
+  std::replace(module_path.begin(), module_path.end(), '.', '/');
+
+  if (!module_path.empty()) {
+    for (const std::string &path :
+         {module_path + ".py", module_path + "/__init__.py"}) {
+      for (NodeId id : graph.find_exact(path))
+        add_file(id);
+    }
+  }
+
+  if (candidates.empty()) {
+    for (NodeId id : graph.find_fuzzy(symbol))
+      add_file(id);
   }
 
   return candidates;

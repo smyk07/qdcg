@@ -642,6 +642,8 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_refs: "));
   CHECK(queries.contains("find_callers: "));
   CHECK(queries.contains("find_callees: "));
+  CHECK(queries.contains("find_importers: "));
+  CHECK(queries.contains("find_imports: "));
   CHECK(queries.contains("call_graph: "));
   CHECK(queries.contains("file_context: "));
 }
@@ -735,4 +737,95 @@ TEST_CASE("find_callers and find_callees: unknown symbol returns empty") {
   CHECK(callers["results"]["nodes"].empty());
   CHECK(callees["status"] == true);
   CHECK(callees["results"]["nodes"].empty());
+}
+
+TEST_CASE("find_importers and find_imports: direct file imports") {
+  Graph g;
+  auto a_fid =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto a = g.add_node({.kind = NodeKind::File,
+                       .name = "a.py",
+                       .qualified_name = "a.py",
+                       .file_id = a_fid});
+  auto b_fid =
+      g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
+  auto b = g.add_node({.kind = NodeKind::File,
+                       .name = "b.py",
+                       .qualified_name = "b.py",
+                       .file_id = b_fid});
+  auto c_fid =
+      g.add_file({.path = "c.py", .sha256 = "c", .language = Lang::Python});
+  auto c = g.add_node({.kind = NodeKind::File,
+                       .name = "c.py",
+                       .qualified_name = "c.py",
+                       .file_id = c_fid});
+
+  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Imports});
+  g.add_edge({.src = c, .dst = b, .kind = EdgeKind::Imports});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto importers =
+      q.exec_query(QueryRequest{.op = "find_importers", .symbol = "b.py"});
+
+  CHECK(importers["status"] == true);
+  REQUIRE(importers["results"]["nodes"].size() == 2);
+  CHECK(importers["results"]["nodes"][0]["file"] == "a.py");
+  CHECK(importers["results"]["nodes"][0]["kind"] == "file");
+  CHECK(importers["results"]["nodes"][1]["file"] == "c.py");
+
+  auto imports =
+      q.exec_query(QueryRequest{.op = "find_imports", .symbol = "a.py"});
+
+  CHECK(imports["status"] == true);
+  REQUIRE(imports["results"]["nodes"].size() == 1);
+  CHECK(imports["results"]["nodes"][0]["file"] == "b.py");
+  CHECK(imports["results"]["nodes"][0]["qualified_name"] == "b.py");
+}
+
+TEST_CASE("find_importers and find_imports: resolve module names") {
+  Graph g;
+  auto base_fid = g.add_file(
+      {.path = "pkg/base.py", .sha256 = "base", .language = Lang::Python});
+  auto base = g.add_node({.kind = NodeKind::File,
+                          .name = "base.py",
+                          .qualified_name = "pkg/base.py",
+                          .file_id = base_fid});
+  auto app_fid =
+      g.add_file({.path = "app.py", .sha256 = "app", .language = Lang::Python});
+  auto app = g.add_node({.kind = NodeKind::File,
+                         .name = "app.py",
+                         .qualified_name = "app.py",
+                         .file_id = app_fid});
+
+  g.add_edge({.src = app, .dst = base, .kind = EdgeKind::Imports});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto importers =
+      q.exec_query(QueryRequest{.op = "find_importers", .symbol = "pkg.base"});
+  REQUIRE(importers["results"]["nodes"].size() == 1);
+  CHECK(importers["results"]["nodes"][0]["file"] == "app.py");
+
+  auto imports =
+      q.exec_query(QueryRequest{.op = "find_imports", .symbol = "app"});
+  REQUIRE(imports["results"]["nodes"].size() == 1);
+  CHECK(imports["results"]["nodes"][0]["file"] == "pkg/base.py");
+}
+
+TEST_CASE("find_importers and find_imports: unknown symbols return empty") {
+  auto [g, fid, nids] = make_single_file_graph();
+  QueryEngine q(g);
+
+  auto importers =
+      q.exec_query(QueryRequest{.op = "find_importers", .symbol = "nope"});
+  auto imports =
+      q.exec_query(QueryRequest{.op = "find_imports", .symbol = "nope"});
+
+  CHECK(importers["status"] == true);
+  CHECK(importers["results"]["nodes"].empty());
+  CHECK(imports["status"] == true);
+  CHECK(imports["results"]["nodes"].empty());
 }
