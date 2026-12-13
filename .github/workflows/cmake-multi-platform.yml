@@ -2,9 +2,9 @@ name: Debug Build and Test on Windows, Linux and macOS
 
 on:
   push:
-    branches: ["dev", "main"]
+    branches: ["main", "dev"]
   pull_request:
-    branches: ["dev", "main"]
+    branches: ["main"]
 
 permissions:
   contents: read
