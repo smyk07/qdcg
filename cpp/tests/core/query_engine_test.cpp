@@ -640,6 +640,99 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
 
   CHECK(queries.contains("find_def: "));
   CHECK(queries.contains("find_refs: "));
+  CHECK(queries.contains("find_callers: "));
+  CHECK(queries.contains("find_callees: "));
   CHECK(queries.contains("call_graph: "));
   CHECK(queries.contains("file_context: "));
+}
+
+TEST_CASE("find_callers: returns direct callers") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  auto a = g.add_node({.kind = NodeKind::Function,
+                       .name = "A",
+                       .qualified_name = "a.A",
+                       .file_id = fid,
+                       .start_line = 1});
+  auto b = g.add_node({.kind = NodeKind::Function,
+                       .name = "B",
+                       .qualified_name = "a.B",
+                       .file_id = fid,
+                       .start_line = 10});
+  auto c = g.add_node({.kind = NodeKind::Function,
+                       .name = "C",
+                       .qualified_name = "a.C",
+                       .file_id = fid,
+                       .start_line = 20});
+  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Calls});
+  g.add_edge({.src = c, .dst = b, .kind = EdgeKind::Calls});
+  g.build_indexes();
+
+  QueryEngine q(g);
+  auto r = q.exec_query(QueryRequest{.op = "find_callers", .symbol = "a.B"});
+
+  CHECK(r["status"] == true);
+  REQUIRE(r["results"]["nodes"].size() == 2);
+  CHECK(r["results"]["nodes"][0]["name"] == "A");
+  CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.A");
+  CHECK(r["results"]["nodes"][1]["name"] == "C");
+  CHECK(r["results"]["nodes"][1]["qualified_name"] == "a.C");
+}
+
+TEST_CASE("find_callees: returns direct callees") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  auto a = g.add_node({.kind = NodeKind::Function,
+                       .name = "A",
+                       .qualified_name = "a.A",
+                       .file_id = fid,
+                       .start_line = 1});
+  auto b = g.add_node({.kind = NodeKind::Function,
+                       .name = "B",
+                       .qualified_name = "a.B",
+                       .file_id = fid,
+                       .start_line = 10});
+  auto c = g.add_node({.kind = NodeKind::Function,
+                       .name = "C",
+                       .qualified_name = "a.C",
+                       .file_id = fid,
+                       .start_line = 20});
+  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Calls});
+  g.add_edge({.src = a, .dst = c, .kind = EdgeKind::Calls});
+  g.build_indexes();
+
+  QueryEngine q(g);
+  auto r = q.exec_query(QueryRequest{.op = "find_callees", .symbol = "a.A"});
+
+  CHECK(r["status"] == true);
+  REQUIRE(r["results"]["nodes"].size() == 2);
+  CHECK(r["results"]["nodes"][0]["name"] == "B");
+  CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.B");
+  CHECK(r["results"]["nodes"][1]["name"] == "C");
+  CHECK(r["results"]["nodes"][1]["qualified_name"] == "a.C");
+}
+
+TEST_CASE("find_callers and find_callees: unknown symbol returns empty") {
+  auto [g, fid, nids] = make_single_file_graph();
+  QueryEngine q(g);
+
+  auto callers =
+      q.exec_query(QueryRequest{.op = "find_callers", .symbol = "nope"});
+  auto callees =
+      q.exec_query(QueryRequest{.op = "find_callees", .symbol = "nope"});
+
+  CHECK(callers["status"] == true);
+  CHECK(callers["results"]["nodes"].empty());
+  CHECK(callees["status"] == true);
+  CHECK(callees["results"]["nodes"].empty());
 }

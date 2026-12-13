@@ -3,6 +3,8 @@
 #include "core/queries/call_graph.hpp"
 #include "core/queries/common.hpp"
 #include "core/queries/file_context.hpp"
+#include "core/queries/find_callees.hpp"
+#include "core/queries/find_callers.hpp"
 #include "core/queries/find_def.hpp"
 #include "core/queries/find_refs.hpp"
 
@@ -34,6 +36,16 @@ constexpr QueryEntry kQueries[] = {
         "find_refs",
         "Find incoming references, calls, imports, and inheritance edges.",
         &queries::find_refs,
+    },
+    {
+        "find_callers",
+        "Find functions that directly call a symbol.",
+        &queries::find_callers,
+    },
+    {
+        "find_callees",
+        "Find functions directly called by a symbol.",
+        &queries::find_callees,
     },
     {
         "call_graph",

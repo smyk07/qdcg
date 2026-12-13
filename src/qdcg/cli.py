@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     query_parser = subparsers.add_parser(
         "query",
         help="run a structural code query",
-        description="Query definitions, references, call graphs, or file context.",
+        description="Query definitions, references, callers/callees, call graphs, or file context.",
     )
 
     query_parser.add_argument(
