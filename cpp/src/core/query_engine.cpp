@@ -8,7 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include <ranges>
+#include <string>
 #include <string_view>
 
 namespace qdcg::core {
@@ -59,10 +59,18 @@ nlohmann::ordered_json QueryEngine::exec_query(const QueryRequest &q) const {
 }
 
 std::string get_all_queries() {
-  return kQueries | std::views::transform([](const QueryEntry &q) {
-           return std::string(q.op) + ": " + std::string(q.description);
-         }) |
-         std::views::join_with('\n') | std::ranges::to<std::string>();
+  std::string out;
+
+  for (const auto &entry : kQueries) {
+    if (!out.empty())
+      out.push_back('\n');
+
+    out.append(entry.op);
+    out.append(": ");
+    out.append(entry.description);
+  }
+
+  return out;
 }
 
 } // namespace qdcg::core

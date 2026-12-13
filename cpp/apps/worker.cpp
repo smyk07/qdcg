@@ -17,7 +17,6 @@
 #include <memory>
 #include <optional>
 #include <print>
-#include <ranges>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -89,11 +88,16 @@ private:
 
       auto formatted_warnings = [&]() -> std::optional<std::string> {
         if (!idx_r.warnings.empty()) {
-          return idx_r.warnings |
-                 std::views::transform([](const qdcg::core::IndexWarning &w) {
-                   return std::format("\t{}: {}", w.path, w.message);
-                 }) |
-                 std::views::join_with('\n') | std::ranges::to<std::string>();
+          std::string out;
+
+          for (const auto &w : idx_r.warnings) {
+            if (!out.empty())
+              out.push_back('\n');
+
+            out += std::format("\t{}: {}", w.path, w.message);
+          }
+
+          return out;
         }
 
         return std::nullopt;
