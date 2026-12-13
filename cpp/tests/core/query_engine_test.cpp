@@ -644,6 +644,8 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_callees: "));
   CHECK(queries.contains("find_importers: "));
   CHECK(queries.contains("find_imports: "));
+  CHECK(queries.contains("find_superclasses: "));
+  CHECK(queries.contains("find_subclasses: "));
   CHECK(queries.contains("call_graph: "));
   CHECK(queries.contains("file_context: "));
 }
@@ -828,4 +830,122 @@ TEST_CASE("find_importers and find_imports: unknown symbols return empty") {
   CHECK(importers["results"]["nodes"].empty());
   CHECK(imports["status"] == true);
   CHECK(imports["results"]["nodes"].empty());
+}
+
+TEST_CASE("find_superclasses: returns direct superclasses") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  auto base = g.add_node({.kind = NodeKind::Class,
+                          .name = "Base",
+                          .qualified_name = "a.Base",
+                          .file_id = fid,
+                          .start_line = 1});
+  auto mid = g.add_node({.kind = NodeKind::Class,
+                         .name = "Mid",
+                         .qualified_name = "a.Mid",
+                         .file_id = fid,
+                         .start_line = 10});
+  auto child = g.add_node({.kind = NodeKind::Class,
+                           .name = "Child",
+                           .qualified_name = "a.Child",
+                           .file_id = fid,
+                           .start_line = 20});
+  g.add_edge({.src = mid, .dst = base, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = child, .dst = mid, .kind = EdgeKind::Inherits});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto mid_super =
+      q.exec_query(QueryRequest{.op = "find_superclasses", .symbol = "a.Mid"});
+  CHECK(mid_super["status"] == true);
+  REQUIRE(mid_super["results"]["nodes"].size() == 1);
+  CHECK(mid_super["results"]["nodes"][0]["name"] == "Base");
+  CHECK(mid_super["results"]["nodes"][0]["qualified_name"] == "a.Base");
+
+  auto child_super = q.exec_query(
+      QueryRequest{.op = "find_superclasses", .symbol = "a.Child"});
+  REQUIRE(child_super["results"]["nodes"].size() == 1);
+  CHECK(child_super["results"]["nodes"][0]["name"] == "Mid");
+
+  auto base_super =
+      q.exec_query(QueryRequest{.op = "find_superclasses", .symbol = "a.Base"});
+  CHECK(base_super["results"]["nodes"].empty());
+}
+
+TEST_CASE("find_subclasses: returns only direct subclasses") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  auto base = g.add_node({.kind = NodeKind::Class,
+                          .name = "Base",
+                          .qualified_name = "a.Base",
+                          .file_id = fid,
+                          .start_line = 1});
+  auto mid = g.add_node({.kind = NodeKind::Class,
+                         .name = "Mid",
+                         .qualified_name = "a.Mid",
+                         .file_id = fid,
+                         .start_line = 10});
+  auto child = g.add_node({.kind = NodeKind::Class,
+                           .name = "Child",
+                           .qualified_name = "a.Child",
+                           .file_id = fid,
+                           .start_line = 20});
+  auto other = g.add_node({.kind = NodeKind::Class,
+                           .name = "Other",
+                           .qualified_name = "a.Other",
+                           .file_id = fid,
+                           .start_line = 30});
+  g.add_edge({.src = mid, .dst = base, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = child, .dst = mid, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = other, .dst = base, .kind = EdgeKind::Inherits});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto base_sub =
+      q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "a.Base"});
+  CHECK(base_sub["status"] == true);
+  REQUIRE(base_sub["results"]["nodes"].size() == 2);
+  CHECK(base_sub["results"]["nodes"][0]["name"] == "Mid");
+  CHECK(base_sub["results"]["nodes"][1]["name"] == "Other");
+
+  auto mid_sub =
+      q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "a.Mid"});
+  REQUIRE(mid_sub["results"]["nodes"].size() == 1);
+  CHECK(mid_sub["results"]["nodes"][0]["name"] == "Child");
+
+  auto child_sub =
+      q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "a.Child"});
+  CHECK(child_sub["results"]["nodes"].empty());
+}
+
+TEST_CASE(
+    "find_superclasses and find_subclasses: unknown or non-class is empty") {
+  auto [g, fid, nids] = make_single_file_graph();
+  QueryEngine q(g);
+
+  auto super =
+      q.exec_query(QueryRequest{.op = "find_superclasses", .symbol = "nope"});
+  auto sub =
+      q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "nope"});
+
+  CHECK(super["status"] == true);
+  CHECK(super["results"]["nodes"].empty());
+  CHECK(sub["status"] == true);
+  CHECK(sub["results"]["nodes"].empty());
+
+  auto function_super = q.exec_query(
+      QueryRequest{.op = "find_superclasses", .symbol = "test.main"});
+  CHECK(function_super["results"]["nodes"].empty());
 }

@@ -9,6 +9,8 @@
 #include "core/queries/find_importers.hpp"
 #include "core/queries/find_imports.hpp"
 #include "core/queries/find_refs.hpp"
+#include "core/queries/find_subclasses.hpp"
+#include "core/queries/find_superclasses.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -58,6 +60,16 @@ constexpr QueryEntry kQueries[] = {
         "find_imports",
         "Find files directly imported by a file or module.",
         &queries::find_imports,
+    },
+    {
+        "find_superclasses",
+        "Find the direct superclasses of a class.",
+        &queries::find_superclasses,
+    },
+    {
+        "find_subclasses",
+        "Find the direct subclasses of a class.",
+        &queries::find_subclasses,
     },
     {
         "call_graph",
