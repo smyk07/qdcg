@@ -33,6 +33,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $dir = Join-Path $env:APPDATA 'NuGet'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $lines = @(
             '<?xml version="1.0" encoding="utf-8"?>',
             '<configuration>',
@@ -46,9 +48,12 @@ jobs:
             '      <add key="ClearTextPassword" value="${{ github.token }}" />',
             '    </github>',
             '  </packageSourceCredentials>',
+            '  <apiKeys>',
+            '    <add key="https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" value="${{ github.token }}" />',
+            '  </apiKeys>',
             '</configuration>'
           )
-          $lines | Out-File -FilePath "${{ github.workspace }}/NuGet.config" -Encoding utf8
+          $lines | Out-File -FilePath (Join-Path $dir 'NuGet.Config') -Encoding utf8
 
       - name: Setup vcpkg
         if: runner.os == 'Windows'
