@@ -82,9 +82,30 @@ jobs:
           path: wheelhouse/*.whl
           if-no-files-found: error
 
+  build-sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build sdist
+        run: uv build --sdist --out-dir dist
+
+      - name: Upload sdist
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   publish:
     name: publish to PyPI
-    needs: build-wheels
+    needs: [build-wheels, build-sdist]
     if: github.event_name == 'release' && github.event.release.prerelease == false
     runs-on: ubuntu-latest
     environment:
@@ -101,6 +122,12 @@ jobs:
           pattern: wheels-*
           path: dist
           merge-multiple: true
+
+      - name: Download sdist
+        uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
