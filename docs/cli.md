@@ -1,0 +1,77 @@
+# `qdcg` CLI Reference
+
+`qdcg` is the user-facing command-line interface. It manages a per-repository background worker and sends structural queries to it.
+
+## Usage
+
+```text
+qdcg [--list-queries] <command> [options]
+```
+
+Commands:
+
+| Command | Description |
+| --- | --- |
+| `index` | Build or refresh the repository graph. |
+| `query <qop> <symbol>` | Run a structural query. |
+| `ping` | Check whether the project worker is running. |
+| `status` | Show worker status and request count. |
+| `shutdown` | Stop the project worker. |
+| `--list-queries` | List available query operations and exit. |
+
+`--list-queries` is a top-level option and does not require a command or repository.
+
+## `qdcg index`
+
+Builds or refreshes the graph for a repository.
+
+```bash
+qdcg index --repo /path/to/repo
+```
+
+The repository root defaults to the current directory. Graph state is stored under `<repo>/.qdcg/`.
+
+## `qdcg query`
+
+Runs a query operation against a repository.
+
+```bash
+qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--worker-bin PATH]
+```
+
+Arguments:
+
+- `qop`: query operation. Run `qdcg --list-queries` to see all operations.
+- `symbol`: symbol name, qualified name, or file path, depending on the operation.
+- `-c`, `--context`: snippet context lines for snippet-bearing queries:
+  - `-1` disables snippets
+  - `0` returns only the matching line
+  - positive values add surrounding lines
+
+See [Query reference](queries.md) for every operation.
+
+## Worker lifecycle
+
+```bash
+qdcg ping --repo /path/to/repo
+qdcg status --repo /path/to/repo
+qdcg shutdown --repo /path/to/repo
+```
+
+`qdcg` starts a worker automatically when needed. The worker is persistent per repository, may outlive a single CLI invocation, and exits after the configured idle timeout or on `shutdown`.
+
+## Common options
+
+These options are available on `index`, `query`, `ping`, `status`, and `shutdown`:
+
+| Option | Description |
+| --- | --- |
+| `--repo PATH` | Repository root. Defaults to `.`. |
+| `--worker-bin PATH` | Override the internal worker executable path. |
+| `--idle-timeout N` | Worker idle timeout in seconds. Defaults to `300`. |
+| `--start-timeout N` | Seconds to wait for a new worker. Defaults to `5.0`. |
+| `--request-timeout N` | Seconds to wait for a response. Defaults to `30.0`. |
+
+## Output
+
+`qdcg` currently prints pretty-printed JSON. Successful responses have `"status": true`; errors have `"status": false` and an `"error"` message. The process exits with a nonzero status on failure.
