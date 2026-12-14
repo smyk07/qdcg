@@ -41,14 +41,9 @@ cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-## Tests
+## Run Tests
 
 ```bash
-# Debug
-ctest --test-dir build --output-on-failure
-uv run python -m unittest discover -s tests -v
-
-# Release
 ctest --test-dir build --output-on-failure
 uv run python -m unittest discover -s tests -v
 ```

@@ -2,6 +2,10 @@
 
 Queryable Directed Code Graph: indexes repositories and answers structural code queries for LLM agents.
 
+Supported Languages: Python
+
+Still a [work in progress](https://github.com/smyk07/qdcg/issues/8).
+
 ## Install
 
 Requires Python 3.13 or newer.
@@ -22,18 +26,13 @@ pip install qdcg
 # Build or refresh the graph for a repository
 qdcg index
 
-# Find a definition and include two lines of snippet context
+# Find a definition of a symbol
 qdcg query find_def pkg.module.function
 ```
 
 ## Documentation
 
-- [Documentation index](docs/README.md)
-- [CLI reference](docs/cli.md)
-- [Query reference](docs/queries.md)
-- [Building from source](docs/building.md)
-- [Development notes](docs/development.md)
-- [Related work](docs/related-work.md)
+[Documentation index available here](https://github.com/smyk07/qdcg/blob/v0.0.1/docs/README.md)
 
 ---
 

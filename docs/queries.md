@@ -3,7 +3,7 @@
 Run queries with:
 
 ```bash
-qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
+qdcg query <qop> <symbol> [ATH] [-c CONTEXT]
 ```
 
 Use the following command to list all query operations from the CLI:
@@ -19,7 +19,7 @@ All query operations are read-only. `-c` / `--context` affects snippet-bearing q
 Find a definition by exact qualified name, then fall back to fuzzy name matching.
 
 ```bash
-qdcg query find_def pkg.module.function --repo . -c 2
+qdcg query find_def pkg.module.function -c 2
 ```
 
 Returns definitions with file, line range, node kind, qualified name, and an optional snippet.
@@ -29,7 +29,7 @@ Returns definitions with file, line range, node kind, qualified name, and an opt
 Find incoming references, calls, imports, and inheritance edges for a symbol.
 
 ```bash
-qdcg query find_refs pkg.module.function --repo .
+qdcg query find_refs pkg.module.function
 ```
 
 Returns references grouped by file. Each reference includes a line, edge kind, and optional snippet. Because edges do not yet store exact use-site locations, the reported line is the source node's start line.
@@ -39,7 +39,7 @@ Returns references grouped by file. Each reference includes a line, edge kind, a
 Find functions that directly call a symbol.
 
 ```bash
-qdcg query find_callers pkg.module.function --repo .
+qdcg query find_callers pkg.module.function
 ```
 
 Returns direct callers as `nodes`, with file, line, name, qualified name, and kind.
@@ -49,7 +49,7 @@ Returns direct callers as `nodes`, with file, line, name, qualified name, and ki
 Find functions directly called by a symbol.
 
 ```bash
-qdcg query find_callees pkg.module.function --repo .
+qdcg query find_callees pkg.module.function
 ```
 
 Returns direct callees as `nodes`, with file, line, name, qualified name, and kind.
@@ -59,7 +59,8 @@ Returns direct callees as `nodes`, with file, line, name, qualified name, and ki
 Find files that directly import a file or module.
 
 ```bash
-qdcg query find_importers pkg.module --repo .
+qdcg query find_importers pkg.module
+qdcg query find_importers ./path/to/file
 ```
 
 Accepts file paths and Python module names. Returns importing files as `nodes`, with file, name, qualified name, and kind.
@@ -71,7 +72,8 @@ Only imports that resolve to indexed repository files are represented. External 
 Find files directly imported by a file or module.
 
 ```bash
-qdcg query find_imports pkg.module --repo .
+qdcg query find_imports pkg.module
+qdcg query find_imports ./path/to/file
 ```
 
 Accepts file paths and Python module names. Returns imported files as `nodes`, with file, name, qualified name, and kind.
@@ -83,7 +85,7 @@ Only imports that resolve to indexed repository files are represented.
 Find the direct superclasses of a class.
 
 ```bash
-qdcg query find_superclasses pkg.module.ClassName --repo .
+qdcg query find_superclasses pkg.module.ClassName
 ```
 
 Returns direct superclasses as `nodes`, with file, line, name, qualified name, and kind. Only direct inheritance edges are returned.
@@ -93,7 +95,7 @@ Returns direct superclasses as `nodes`, with file, line, name, qualified name, a
 Find the direct subclasses of a class.
 
 ```bash
-qdcg query find_subclasses pkg.module.ClassName --repo .
+qdcg query find_subclasses pkg.module.ClassName
 ```
 
 Returns direct subclasses as `nodes`, with file, line, name, qualified name, and kind. Only direct inheritance edges are returned.
@@ -103,7 +105,7 @@ Returns direct subclasses as `nodes`, with file, line, name, qualified name, and
 Traverse outgoing `Calls` edges from a symbol using breadth-first search.
 
 ```bash
-qdcg query call_graph pkg.module.function --repo . -c 3
+qdcg query call_graph pkg.module.function -c 3
 ```
 
 The default depth is `3` when `--context 0` is used. A positive context value sets the traversal depth. Returns `nodes` and `edges`; nodes expose both `name` and `qualified_name`.
@@ -113,7 +115,7 @@ The default depth is `3` when `--context 0` is used. A positive context value se
 List extracted non-file nodes in an exact file path, sorted by start line.
 
 ```bash
-qdcg query file_context path/to/file.py --repo .
+qdcg query file_context path/to/file.py
 ```
 
 Returns `nodes` with start line, end line, name, qualified name, and kind.

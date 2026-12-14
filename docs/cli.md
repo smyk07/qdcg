@@ -10,14 +10,14 @@ qdcg [--list-queries] <command> [options]
 
 Commands:
 
-| Command | Description |
-| --- | --- |
-| `index` | Build or refresh the repository graph. |
-| `query <qop> <symbol>` | Run a structural query. |
-| `ping` | Check whether the project worker is running. |
-| `status` | Show worker status and request count. |
-| `shutdown` | Stop the project worker. |
-| `--list-queries` | List available query operations and exit. |
+| Command                | Description                                  |
+| ---------------------- | -------------------------------------------- |
+| `index`                | Build or refresh the repository graph.       |
+| `query <qop> <symbol>` | Run a structural query.                      |
+| `ping`                 | Check whether the project worker is running. |
+| `status`               | Show worker status and request count.        |
+| `shutdown`             | Stop the project worker.                     |
+| `--list-queries`       | List available query operations and exit.    |
 
 `--list-queries` is a top-level option and does not require a command or repository.
 
@@ -64,13 +64,13 @@ qdcg shutdown --repo /path/to/repo
 
 These options are available on `index`, `query`, `ping`, `status`, and `shutdown`:
 
-| Option | Description |
-| --- | --- |
-| `--repo PATH` | Repository root. Defaults to `.`. |
-| `--worker-bin PATH` | Override the internal worker executable path. |
-| `--idle-timeout N` | Worker idle timeout in seconds. Defaults to `300`. |
-| `--start-timeout N` | Seconds to wait for a new worker. Defaults to `5.0`. |
-| `--request-timeout N` | Seconds to wait for a response. Defaults to `30.0`. |
+| Option                | Description                                          |
+| --------------------- | ---------------------------------------------------- |
+| `--repo PATH`         | Repository root. Defaults to `.`.                    |
+| `--worker-bin PATH`   | Override the internal worker executable path.        |
+| `--idle-timeout N`    | Worker idle timeout in seconds. Defaults to `300`.   |
+| `--start-timeout N`   | Seconds to wait for a new worker. Defaults to `5.0`. |
+| `--request-timeout N` | Seconds to wait for a response. Defaults to `30.0`.  |
 
 ## Output
 
