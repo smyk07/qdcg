@@ -1,10 +1,29 @@
 [project]
 name = "qdcg"
-version = "0.1.0"
-description = "Queryable Directed Code Graph"
-readme = "README.md"
+version = "0.0.1"
+authors = [
+  { name="Samyak", email="samyak.bambole07@gmail.com" },
+  { name="Saransh", email="osaka242128@gmail.com" },
+  { name="Soham", email="soham.geedh5352@gmail.com" },
+  { name="Aayush", email="raneaayush242@gmail.com" },
+]
+description = "Queryable Directed Code Graph: implementation, agent tool interface and skill for syntactic and semantic aware codebase understanding"
 requires-python = ">=3.13"
-dependencies = []
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+
+classifiers = [
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3.13",
+]
+
+[project.urls]
+Homepage = "https://github.com/smyk07/qdcg"
+Issues = "https://github.com/smyk07/qdcg/issues"
 
 [project.scripts]
 qdcg = "qdcg.cli:main"
@@ -44,6 +63,7 @@ repair-wheel-command = "python -m delvewheel repair --analyze-existing-exes -w {
 [tool.scikit-build]
 wheel.packages = ["src/qdcg"]
 wheel.exclude = ["/include/", "/lib/", "/lib64/"]
+wheel.py-api = "py3"
 cmake.args = [
     "-DCMAKE_BUILD_TYPE=Release",
     "-DQDCG_BUILD_TESTS=OFF",
