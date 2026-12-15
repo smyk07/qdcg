@@ -32,7 +32,7 @@ Find incoming references, calls, imports, and inheritance edges for a symbol.
 qdcg query find_refs pkg.module.function
 ```
 
-Returns references grouped by file. Each reference includes a line, edge kind, and optional snippet. Because edges do not yet store exact use-site locations, the reported line is the source node's start line.
+Returns references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
 
 ## `find_callers`
 
@@ -42,7 +42,7 @@ Find functions that directly call a symbol.
 qdcg query find_callers pkg.module.function
 ```
 
-Returns direct callers as `nodes`, with file, line, name, qualified name, and kind.
+Returns direct callers as `nodes`, with file, definition line, name, qualified name, kind, and `call_sites` containing exact `{line, column}` call locations.
 
 ## `find_callees`
 
@@ -52,7 +52,7 @@ Find functions directly called by a symbol.
 qdcg query find_callees pkg.module.function
 ```
 
-Returns direct callees as `nodes`, with file, line, name, qualified name, and kind.
+Returns direct callees as `nodes`, with file, definition line, name, qualified name, kind, and `call_sites` containing exact `{line, column}` call locations.
 
 ## `find_importers`
 
@@ -63,7 +63,7 @@ qdcg query find_importers pkg.module
 qdcg query find_importers ./path/to/file
 ```
 
-Accepts file paths and Python module names. Returns importing files as `nodes`, with file, name, qualified name, and kind.
+Accepts file paths and Python module names. Returns importing files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers.
 
 Only imports that resolve to indexed repository files are represented. External packages are not included.
 
@@ -76,7 +76,7 @@ qdcg query find_imports pkg.module
 qdcg query find_imports ./path/to/file
 ```
 
-Accepts file paths and Python module names. Returns imported files as `nodes`, with file, name, qualified name, and kind.
+Accepts file paths and Python module names. Returns imported files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers in the source file.
 
 Only imports that resolve to indexed repository files are represented.
 
@@ -88,7 +88,7 @@ Find the direct superclasses of a class.
 qdcg query find_superclasses pkg.module.ClassName
 ```
 
-Returns direct superclasses as `nodes`, with file, line, name, qualified name, and kind. Only direct inheritance edges are returned.
+Returns direct superclasses as `nodes`, with file, definition line, name, qualified name, kind, and `base_lines` containing the base-class expression line numbers. Only direct inheritance edges are returned.
 
 ## `find_subclasses`
 
@@ -98,7 +98,7 @@ Find the direct subclasses of a class.
 qdcg query find_subclasses pkg.module.ClassName
 ```
 
-Returns direct subclasses as `nodes`, with file, line, name, qualified name, and kind. Only direct inheritance edges are returned.
+Returns direct subclasses as `nodes`, with file, definition line, name, qualified name, kind, and `base_lines` containing the base-class expression line numbers in each subclass. Only direct inheritance edges are returned.
 
 ## `call_graph`
 
@@ -108,7 +108,7 @@ Traverse outgoing `Calls` edges from a symbol using breadth-first search.
 qdcg query call_graph pkg.module.function -c 3
 ```
 
-The default depth is `3` when `--context 0` is used. A positive context value sets the traversal depth. Returns `nodes` and `edges`; nodes expose both `name` and `qualified_name`.
+The default depth is `3` when `--context 0` is used. A positive context value sets the traversal depth. Returns `nodes` and `edges`; nodes expose both `name` and `qualified_name`, and edges include the exact call-site `line` and `column`.
 
 ## `file_context`
 

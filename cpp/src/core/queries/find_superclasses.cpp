@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace qdcg::core::queries {
@@ -18,6 +18,7 @@ struct ClassNode {
   std::string name;
   std::string qualified_name;
   NodeKind kind;
+  std::vector<std::uint64_t> base_lines;
 };
 
 struct FindSuperclassesResult {
@@ -30,13 +31,18 @@ nlohmann::ordered_json to_json(const FindSuperclassesResult &result) {
   };
 
   for (const auto &node : result.nodes) {
-    out["nodes"].push_back({
+    nlohmann::ordered_json item = {
         {"file", node.file},
         {"line", node.line},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
-    });
+    };
+
+    if (!node.base_lines.empty())
+      item["base_lines"] = node.base_lines;
+
+    out["nodes"].push_back(std::move(item));
   }
 
   return out;
@@ -46,7 +52,7 @@ nlohmann::ordered_json to_json(const FindSuperclassesResult &result) {
 
 nlohmann::ordered_json find_superclasses(const Graph &graph,
                                          const QueryRequest &query) {
-  std::unordered_set<NodeId> seen;
+  std::unordered_map<NodeId, std::size_t> node_index;
   std::vector<ClassNode> nodes;
 
   for (NodeId target : resolve_symbol_candidates(graph, query.symbol)) {
@@ -66,19 +72,29 @@ nlohmann::ordered_json find_superclasses(const Graph &graph,
       if (!base || base->kind != NodeKind::Class)
         continue;
 
-      if (!seen.insert(base->id).second)
-        continue;
+      auto [it, inserted] = node_index.try_emplace(base->id, nodes.size());
+      if (inserted) {
+        const FileRecord *file = graph.file(base->file_id);
+        nodes.push_back(ClassNode{
+            .file = file ? file->path : "",
+            .line = base->start_line,
+            .name = base->name,
+            .qualified_name = base->qualified_name,
+            .kind = base->kind,
+            .base_lines = {},
+        });
+      }
 
-      const FileRecord *file = graph.file(base->file_id);
-
-      nodes.push_back(ClassNode{
-          .file = file ? file->path : "",
-          .line = base->start_line,
-          .name = base->name,
-          .qualified_name = base->qualified_name,
-          .kind = base->kind,
-      });
+      if (edge.location.line != 0)
+        nodes[it->second].base_lines.push_back(edge.location.line);
     }
+  }
+
+  for (auto &node : nodes) {
+    std::sort(node.base_lines.begin(), node.base_lines.end());
+    node.base_lines.erase(
+        std::unique(node.base_lines.begin(), node.base_lines.end()),
+        node.base_lines.end());
   }
 
   std::sort(nodes.begin(), nodes.end(),

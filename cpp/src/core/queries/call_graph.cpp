@@ -27,6 +27,7 @@ struct CGEdge {
   std::uint64_t src;
   std::uint64_t dst;
   EdgeKind kind;
+  EdgeLocation location;
 };
 
 struct CallGraphResult {
@@ -56,6 +57,8 @@ nlohmann::ordered_json to_json(const CallGraphResult &result) {
         {"src", edge.src},
         {"dst", edge.dst},
         {"kind", qdcg::core::queries::to_json(edge.kind)},
+        {"line", edge.location.line},
+        {"column", edge.location.column},
     });
   }
 
@@ -143,6 +146,7 @@ nlohmann::ordered_json call_graph(const Graph &graph,
           .src = json_id.at(current),
           .dst = it->second,
           .kind = edge.kind,
+          .location = edge.location,
       });
 
       if (visited.insert(edge.dst).second)

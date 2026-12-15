@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace qdcg::core::queries {
@@ -18,6 +18,7 @@ struct CallNode {
   std::string name;
   std::string qualified_name;
   NodeKind kind;
+  std::vector<EdgeLocation> call_sites;
 };
 
 struct FindCalleesResult {
@@ -30,13 +31,25 @@ nlohmann::ordered_json to_json(const FindCalleesResult &result) {
   };
 
   for (const auto &node : result.nodes) {
-    out["nodes"].push_back({
+    nlohmann::ordered_json item = {
         {"file", node.file},
         {"line", node.line},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
-    });
+    };
+
+    if (!node.call_sites.empty()) {
+      item["call_sites"] = nlohmann::ordered_json::array();
+      for (const auto &site : node.call_sites) {
+        item["call_sites"].push_back({
+            {"line", site.line},
+            {"column", site.column},
+        });
+      }
+    }
+
+    out["nodes"].push_back(std::move(item));
   }
 
   return out;
@@ -46,7 +59,7 @@ nlohmann::ordered_json to_json(const FindCalleesResult &result) {
 
 nlohmann::ordered_json find_callees(const Graph &graph,
                                     const QueryRequest &query) {
-  std::unordered_set<NodeId> seen;
+  std::unordered_map<NodeId, std::size_t> node_index;
   std::vector<CallNode> nodes;
 
   for (NodeId target : resolve_symbol_candidates(graph, query.symbol)) {
@@ -66,19 +79,37 @@ nlohmann::ordered_json find_callees(const Graph &graph,
       if (!callee || callee->kind == NodeKind::File)
         continue;
 
-      if (!seen.insert(callee->id).second)
-        continue;
+      auto [it, inserted] = node_index.try_emplace(callee->id, nodes.size());
+      if (inserted) {
+        const FileRecord *file = graph.file(callee->file_id);
+        nodes.push_back(CallNode{
+            .file = file ? file->path : "",
+            .line = callee->start_line,
+            .name = callee->name,
+            .qualified_name = callee->qualified_name,
+            .kind = callee->kind,
+            .call_sites = {},
+        });
+      }
 
-      const FileRecord *file = graph.file(callee->file_id);
-
-      nodes.push_back(CallNode{
-          .file = file ? file->path : "",
-          .line = callee->start_line,
-          .name = callee->name,
-          .qualified_name = callee->qualified_name,
-          .kind = callee->kind,
-      });
+      if (edge.location.line != 0)
+        nodes[it->second].call_sites.push_back(edge.location);
     }
+  }
+
+  for (auto &node : nodes) {
+    std::sort(node.call_sites.begin(), node.call_sites.end(),
+              [](const EdgeLocation &a, const EdgeLocation &b) {
+                if (a.line != b.line)
+                  return a.line < b.line;
+                return a.column < b.column;
+              });
+    node.call_sites.erase(
+        std::unique(node.call_sites.begin(), node.call_sites.end(),
+                    [](const EdgeLocation &a, const EdgeLocation &b) {
+                      return a.line == b.line && a.column == b.column;
+                    }),
+        node.call_sites.end());
   }
 
   std::sort(nodes.begin(), nodes.end(),

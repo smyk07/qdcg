@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace qdcg::core::queries {
@@ -16,6 +16,7 @@ struct FileNode {
   std::string file;
   std::string name;
   std::string qualified_name;
+  std::vector<std::uint64_t> import_lines;
 };
 
 struct FindImportsResult {
@@ -28,12 +29,17 @@ nlohmann::ordered_json to_json(const FindImportsResult &result) {
   };
 
   for (const auto &node : result.nodes) {
-    out["nodes"].push_back({
+    nlohmann::ordered_json item = {
         {"file", node.file},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", "file"},
-    });
+    };
+
+    if (!node.import_lines.empty())
+      item["import_lines"] = node.import_lines;
+
+    out["nodes"].push_back(std::move(item));
   }
 
   return out;
@@ -43,7 +49,7 @@ nlohmann::ordered_json to_json(const FindImportsResult &result) {
 
 nlohmann::ordered_json find_imports(const Graph &graph,
                                     const QueryRequest &query) {
-  std::unordered_set<NodeId> seen;
+  std::unordered_map<NodeId, std::size_t> node_index;
   std::vector<FileNode> nodes;
 
   for (NodeId target : resolve_file_candidates(graph, query.symbol)) {
@@ -58,17 +64,27 @@ nlohmann::ordered_json find_imports(const Graph &graph,
       if (!imported || imported->kind != NodeKind::File)
         continue;
 
-      if (!seen.insert(imported->id).second)
-        continue;
+      auto [it, inserted] = node_index.try_emplace(imported->id, nodes.size());
+      if (inserted) {
+        const FileRecord *file = graph.file(imported->file_id);
+        nodes.push_back(FileNode{
+            .file = file ? file->path : "",
+            .name = imported->name,
+            .qualified_name = imported->qualified_name,
+            .import_lines = {},
+        });
+      }
 
-      const FileRecord *file = graph.file(imported->file_id);
-
-      nodes.push_back(FileNode{
-          .file = file ? file->path : "",
-          .name = imported->name,
-          .qualified_name = imported->qualified_name,
-      });
+      if (edge.location.line != 0)
+        nodes[it->second].import_lines.push_back(edge.location.line);
     }
+  }
+
+  for (auto &node : nodes) {
+    std::sort(node.import_lines.begin(), node.import_lines.end());
+    node.import_lines.erase(
+        std::unique(node.import_lines.begin(), node.import_lines.end()),
+        node.import_lines.end());
   }
 
   std::sort(

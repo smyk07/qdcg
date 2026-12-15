@@ -457,7 +457,10 @@ TEST_CASE("call_graph: direct caller and callee") {
                        .qualified_name = "a.b",
                        .file_id = fid,
                        .start_line = 10});
-  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Calls});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 5, .column = 8}});
   g.build_indexes();
 
   QueryEngine q(g);
@@ -475,6 +478,8 @@ TEST_CASE("call_graph: direct caller and callee") {
   CHECK(r["results"]["edges"][0]["src"] == 0);
   CHECK(r["results"]["edges"][0]["dst"] == 1);
   CHECK(r["results"]["edges"][0]["kind"] == "calls");
+  CHECK(r["results"]["edges"][0]["line"] == 5);
+  CHECK(r["results"]["edges"][0]["column"] == 8);
 }
 
 TEST_CASE("call_graph: diamond dedups nodes") {
@@ -712,8 +717,18 @@ TEST_CASE("find_callers: returns direct callers") {
                        .qualified_name = "a.C",
                        .file_id = fid,
                        .start_line = 20});
-  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Calls});
-  g.add_edge({.src = c, .dst = b, .kind = EdgeKind::Calls});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 5, .column = 4}});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 8, .column = 4}});
+  g.add_edge({.src = c,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 15, .column = 2}});
   g.build_indexes();
 
   QueryEngine q(g);
@@ -723,8 +738,14 @@ TEST_CASE("find_callers: returns direct callers") {
   REQUIRE(r["results"]["nodes"].size() == 2);
   CHECK(r["results"]["nodes"][0]["name"] == "A");
   CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.A");
+  REQUIRE(r["results"]["nodes"][0]["call_sites"].size() == 2);
+  CHECK(r["results"]["nodes"][0]["call_sites"][0]["line"] == 5);
+  CHECK(r["results"]["nodes"][0]["call_sites"][0]["column"] == 4);
+  CHECK(r["results"]["nodes"][0]["call_sites"][1]["line"] == 8);
   CHECK(r["results"]["nodes"][1]["name"] == "C");
   CHECK(r["results"]["nodes"][1]["qualified_name"] == "a.C");
+  REQUIRE(r["results"]["nodes"][1]["call_sites"].size() == 1);
+  CHECK(r["results"]["nodes"][1]["call_sites"][0]["line"] == 15);
 }
 
 TEST_CASE("find_callees: returns direct callees") {
@@ -750,8 +771,18 @@ TEST_CASE("find_callees: returns direct callees") {
                        .qualified_name = "a.C",
                        .file_id = fid,
                        .start_line = 20});
-  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Calls});
-  g.add_edge({.src = a, .dst = c, .kind = EdgeKind::Calls});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 5, .column = 4}});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 9, .column = 4}});
+  g.add_edge({.src = a,
+              .dst = c,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 12, .column = 4}});
   g.build_indexes();
 
   QueryEngine q(g);
@@ -761,8 +792,13 @@ TEST_CASE("find_callees: returns direct callees") {
   REQUIRE(r["results"]["nodes"].size() == 2);
   CHECK(r["results"]["nodes"][0]["name"] == "B");
   CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.B");
+  REQUIRE(r["results"]["nodes"][0]["call_sites"].size() == 2);
+  CHECK(r["results"]["nodes"][0]["call_sites"][0]["line"] == 5);
+  CHECK(r["results"]["nodes"][0]["call_sites"][1]["line"] == 9);
   CHECK(r["results"]["nodes"][1]["name"] == "C");
   CHECK(r["results"]["nodes"][1]["qualified_name"] == "a.C");
+  REQUIRE(r["results"]["nodes"][1]["call_sites"].size() == 1);
+  CHECK(r["results"]["nodes"][1]["call_sites"][0]["line"] == 12);
 }
 
 TEST_CASE("find_callers and find_callees: unknown symbol returns empty") {
@@ -801,8 +837,18 @@ TEST_CASE("find_importers and find_imports: direct file imports") {
                        .qualified_name = "c.py",
                        .file_id = c_fid});
 
-  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Imports});
-  g.add_edge({.src = c, .dst = b, .kind = EdgeKind::Imports});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 2, .column = 0}});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 7, .column = 0}});
+  g.add_edge({.src = c,
+              .dst = b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 3, .column = 0}});
   g.build_indexes();
 
   QueryEngine q(g);
@@ -814,7 +860,11 @@ TEST_CASE("find_importers and find_imports: direct file imports") {
   REQUIRE(importers["results"]["nodes"].size() == 2);
   CHECK(importers["results"]["nodes"][0]["file"] == "a.py");
   CHECK(importers["results"]["nodes"][0]["kind"] == "file");
+  CHECK(importers["results"]["nodes"][0]["import_lines"].size() == 2);
+  CHECK(importers["results"]["nodes"][0]["import_lines"][0] == 2);
+  CHECK(importers["results"]["nodes"][0]["import_lines"][1] == 7);
   CHECK(importers["results"]["nodes"][1]["file"] == "c.py");
+  CHECK(importers["results"]["nodes"][1]["import_lines"][0] == 3);
 
   auto imports =
       q.exec_query(QueryRequest{.op = "find_imports", .symbol = "a.py"});
@@ -823,6 +873,9 @@ TEST_CASE("find_importers and find_imports: direct file imports") {
   REQUIRE(imports["results"]["nodes"].size() == 1);
   CHECK(imports["results"]["nodes"][0]["file"] == "b.py");
   CHECK(imports["results"]["nodes"][0]["qualified_name"] == "b.py");
+  CHECK(imports["results"]["nodes"][0]["import_lines"].size() == 2);
+  CHECK(imports["results"]["nodes"][0]["import_lines"][0] == 2);
+  CHECK(imports["results"]["nodes"][0]["import_lines"][1] == 7);
 }
 
 TEST_CASE("find_importers and find_imports: resolve module names") {
@@ -894,8 +947,14 @@ TEST_CASE("find_superclasses: returns direct superclasses") {
                            .qualified_name = "a.Child",
                            .file_id = fid,
                            .start_line = 20});
-  g.add_edge({.src = mid, .dst = base, .kind = EdgeKind::Inherits});
-  g.add_edge({.src = child, .dst = mid, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = mid,
+              .dst = base,
+              .kind = EdgeKind::Inherits,
+              .location = {.line = 10, .column = 10}});
+  g.add_edge({.src = child,
+              .dst = mid,
+              .kind = EdgeKind::Inherits,
+              .location = {.line = 20, .column = 12}});
   g.build_indexes();
 
   QueryEngine q(g);
@@ -906,11 +965,13 @@ TEST_CASE("find_superclasses: returns direct superclasses") {
   REQUIRE(mid_super["results"]["nodes"].size() == 1);
   CHECK(mid_super["results"]["nodes"][0]["name"] == "Base");
   CHECK(mid_super["results"]["nodes"][0]["qualified_name"] == "a.Base");
+  CHECK(mid_super["results"]["nodes"][0]["base_lines"][0] == 10);
 
   auto child_super = q.exec_query(
       QueryRequest{.op = "find_superclasses", .symbol = "a.Child"});
   REQUIRE(child_super["results"]["nodes"].size() == 1);
   CHECK(child_super["results"]["nodes"][0]["name"] == "Mid");
+  CHECK(child_super["results"]["nodes"][0]["base_lines"][0] == 20);
 
   auto base_super =
       q.exec_query(QueryRequest{.op = "find_superclasses", .symbol = "a.Base"});
@@ -945,9 +1006,18 @@ TEST_CASE("find_subclasses: returns only direct subclasses") {
                            .qualified_name = "a.Other",
                            .file_id = fid,
                            .start_line = 30});
-  g.add_edge({.src = mid, .dst = base, .kind = EdgeKind::Inherits});
-  g.add_edge({.src = child, .dst = mid, .kind = EdgeKind::Inherits});
-  g.add_edge({.src = other, .dst = base, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = mid,
+              .dst = base,
+              .kind = EdgeKind::Inherits,
+              .location = {.line = 10, .column = 10}});
+  g.add_edge({.src = child,
+              .dst = mid,
+              .kind = EdgeKind::Inherits,
+              .location = {.line = 20, .column = 12}});
+  g.add_edge({.src = other,
+              .dst = base,
+              .kind = EdgeKind::Inherits,
+              .location = {.line = 30, .column = 14}});
   g.build_indexes();
 
   QueryEngine q(g);
@@ -957,12 +1027,15 @@ TEST_CASE("find_subclasses: returns only direct subclasses") {
   CHECK(base_sub["status"] == true);
   REQUIRE(base_sub["results"]["nodes"].size() == 2);
   CHECK(base_sub["results"]["nodes"][0]["name"] == "Mid");
+  CHECK(base_sub["results"]["nodes"][0]["base_lines"][0] == 10);
   CHECK(base_sub["results"]["nodes"][1]["name"] == "Other");
+  CHECK(base_sub["results"]["nodes"][1]["base_lines"][0] == 30);
 
   auto mid_sub =
       q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "a.Mid"});
   REQUIRE(mid_sub["results"]["nodes"].size() == 1);
   CHECK(mid_sub["results"]["nodes"][0]["name"] == "Child");
+  CHECK(mid_sub["results"]["nodes"][0]["base_lines"][0] == 20);
 
   auto child_sub =
       q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "a.Child"});
