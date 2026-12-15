@@ -660,7 +660,13 @@ TEST_CASE("PythonTSExtractor: import facts") {
   CHECK(syn.imports[0].module == "a");
   CHECK(syn.imports[0].location.line == 1);
   CHECK(syn.imports[0].location.column == 0);
+
+#ifdef _WIN32
+  CHECK(syn.imports[0].default_snippet == "import a\r\n");
+#else
   CHECK(syn.imports[0].default_snippet == "import a\n");
+#endif // _WIN32
+
   CHECK(syn.imports[0].name.empty());
   CHECK(syn.imports[0].alias.empty());
   CHECK_FALSE(syn.imports[0].is_from);
@@ -672,7 +678,13 @@ TEST_CASE("PythonTSExtractor: import facts") {
   CHECK(syn.imports[2].module == "pkg");
   CHECK(syn.imports[2].location.line == 3);
   CHECK(syn.imports[1].location.line == 2);
+
+#ifdef _WIN32
+  CHECK(syn.imports[2].default_snippet == "from pkg import C, func as f\r\n");
+#else
   CHECK(syn.imports[2].default_snippet == "from pkg import C, func as f\n");
+#endif // _WIN32
+
   CHECK(syn.imports[2].name == "C");
   CHECK(syn.imports[2].is_from);
 
@@ -830,8 +842,19 @@ TEST_CASE("PythonTSExtractor: sema preserves multiple call locations") {
   REQUIRE(calls.size() == 2);
   CHECK(calls[0].location.line == 5);
   CHECK(calls[0].location.column == 4);
+
+#ifdef _WIN32
+  CHECK(calls[0].default_snippet == "    target()\r\n");
+#else
   CHECK(calls[0].default_snippet == "    target()\n");
+#endif // _WIN32
+
   CHECK(calls[1].location.line == 6);
   CHECK(calls[1].location.column == 4);
+
+#ifdef _WIN32
+  CHECK(calls[1].default_snippet == "    target()\r\n");
+#else
   CHECK(calls[1].default_snippet == "    target()\n");
+#endif // _WIN32
 }

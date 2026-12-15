@@ -165,7 +165,12 @@ TEST_CASE("indexer: build_full attaches semantic edges") {
       g.edges, [&](const Edge &e) { return e.kind == EdgeKind::Calls; });
   REQUIRE(calls != g.edges.end());
   CHECK(calls->location.line == 5);
+
+#ifdef _WIN32
+  CHECK(calls->default_snippet == "        self.helper()\r\n");
+#else
   CHECK(calls->default_snippet == "        self.helper()\n");
+#endif // _WIN32
 
   fs::remove_all(repo);
 }
