@@ -162,6 +162,21 @@ std::optional<std::string> get_snippet(const std::string &file_path,
   return get_snippet(file_path, node.start_line, node.end_line, context);
 }
 
+std::optional<std::string> get_snippet(const std::string &file_path,
+                                       const Edge &edge, std::int64_t context) {
+  if (context == -1)
+    return std::nullopt;
+
+  if (context == 0 && !edge.default_snippet.empty())
+    return edge.default_snippet;
+
+  if (edge.location.line == 0)
+    return std::nullopt;
+
+  return get_snippet(file_path, edge.location.line, edge.location.line,
+                     context);
+}
+
 nlohmann::ordered_json make_success_response(std::string_view op,
                                              nlohmann::ordered_json results) {
   return {

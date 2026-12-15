@@ -62,10 +62,17 @@ struct Node {
   std::string default_snippet = "";
 };
 
+struct EdgeLocation {
+  std::uint64_t line = 0;
+  std::uint64_t column = 0;
+};
+
 struct Edge {
   NodeId src = kInvalidNodeId;
   NodeId dst = kInvalidNodeId;
   EdgeKind kind = EdgeKind::Unspecified;
+  EdgeLocation location{};
+  std::string default_snippet = "";
 };
 
 struct Graph {

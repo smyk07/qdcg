@@ -20,7 +20,11 @@ TEST_CASE("SnapshotStore: round-trip preserves graph") {
       {.kind = NodeKind::Function, .name = "bar", .qualified_name = "m.bar"});
   g.add_file(
       {.path = "src/m.py", .sha256 = "deadbeef", .language = Lang::Python});
-  g.add_edge({.src = a, .dst = b, .kind = EdgeKind::Calls});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 12, .column = 4},
+              .default_snippet = "foo()\n"});
   g.build_indexes();
 
   auto tmp = std::filesystem::temp_directory_path() / "qdcg-test.qdcg";
@@ -36,6 +40,9 @@ TEST_CASE("SnapshotStore: round-trip preserves graph") {
   CHECK(loaded.files[0].language == Lang::Python);
   CHECK(loaded.find_exact("m.foo").size() == 1);
   CHECK(loaded.out_edges(a).size() == 1);
+  CHECK(loaded.edges[0].location.line == 12);
+  CHECK(loaded.edges[0].location.column == 4);
+  CHECK(loaded.edges[0].default_snippet == "foo()\n");
 }
 
 TEST_CASE("SnapshotStore: schema_mismatch carries versions") {

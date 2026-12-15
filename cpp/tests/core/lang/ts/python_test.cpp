@@ -501,7 +501,7 @@ TEST_CASE("PythonTSExtractor: local edges and unresolved refs") {
     return std::ranges::any_of(
         res.unresolved_refs, [&](const lang::ts::RawRef &r) {
           return r.src_local == src && r.target == target && r.kind == kind &&
-                 r.line == line;
+                 r.location.line == line;
         });
   };
 
@@ -658,6 +658,9 @@ TEST_CASE("PythonTSExtractor: import facts") {
   REQUIRE(syn.imports.size() == 7);
 
   CHECK(syn.imports[0].module == "a");
+  CHECK(syn.imports[0].location.line == 1);
+  CHECK(syn.imports[0].location.column == 0);
+  CHECK(syn.imports[0].default_snippet == "import a\n");
   CHECK(syn.imports[0].name.empty());
   CHECK(syn.imports[0].alias.empty());
   CHECK_FALSE(syn.imports[0].is_from);
@@ -667,6 +670,9 @@ TEST_CASE("PythonTSExtractor: import facts") {
   CHECK_FALSE(syn.imports[1].is_from);
 
   CHECK(syn.imports[2].module == "pkg");
+  CHECK(syn.imports[2].location.line == 3);
+  CHECK(syn.imports[1].location.line == 2);
+  CHECK(syn.imports[2].default_snippet == "from pkg import C, func as f\n");
   CHECK(syn.imports[2].name == "C");
   CHECK(syn.imports[2].is_from);
 
@@ -776,4 +782,56 @@ TEST_CASE("PythonTSExtractor: extract_sema resolves imports and references") {
                  EdgeKind::References));
 
   CHECK(app_node != kInvalidNodeId);
+}
+
+TEST_CASE("PythonTSExtractor: sema preserves multiple call locations") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-call-locations";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "def target():\n"
+         "    pass\n"
+         "\n"
+         "def caller():\n"
+         "    target()\n"
+         "    target()\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+  Graph graph;
+  std::vector<NodeId> local_to_global;
+  add_syn_to_graph(graph, repo, file, syn, local_to_global);
+  graph.build_indexes();
+
+  auto sema = ex.extract_sema(graph, file, syn);
+
+  std::filesystem::remove_all(repo);
+
+  NodeId caller_local = kInvalidNodeId;
+  for (NodeId i = 0; i < syn.nodes.size(); ++i) {
+    if (syn.nodes[i].qualified_name == "test.caller")
+      caller_local = i;
+  }
+  REQUIRE(caller_local != kInvalidNodeId);
+  REQUIRE(graph.find_exact("test.target").size() == 1);
+  const NodeId target = graph.find_exact("test.target").front();
+
+  std::vector<lang::ts::SemaEdge> calls;
+  for (const auto &edge : sema.edges) {
+    if (edge.src_local == caller_local && edge.dst == target &&
+        edge.kind == EdgeKind::Calls)
+      calls.push_back(edge);
+  }
+
+  REQUIRE(calls.size() == 2);
+  CHECK(calls[0].location.line == 5);
+  CHECK(calls[0].location.column == 4);
+  CHECK(calls[0].default_snippet == "    target()\n");
+  CHECK(calls[1].location.line == 6);
+  CHECK(calls[1].location.column == 4);
+  CHECK(calls[1].default_snippet == "    target()\n");
 }

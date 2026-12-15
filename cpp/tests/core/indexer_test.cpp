@@ -156,6 +156,49 @@ TEST_CASE("indexer: build_full attaches semantic edges") {
   CHECK(has_edge(g, "demo.C", "demo.Base", EdgeKind::Inherits));
   CHECK(has_edge(g, "demo.C.run", "demo.C.helper", EdgeKind::Calls));
 
+  const auto inherits = std::ranges::find_if(
+      g.edges, [&](const Edge &e) { return e.kind == EdgeKind::Inherits; });
+  REQUIRE(inherits != g.edges.end());
+  CHECK(inherits->location.line == 3);
+
+  const auto calls = std::ranges::find_if(
+      g.edges, [&](const Edge &e) { return e.kind == EdgeKind::Calls; });
+  REQUIRE(calls != g.edges.end());
+  CHECK(calls->location.line == 5);
+  CHECK(calls->default_snippet == "        self.helper()\n");
+
+  fs::remove_all(repo);
+}
+
+TEST_CASE("indexer: build_full retains multiple semantic edge locations") {
+  auto repo = make_repo("def target():\n"
+                        "    pass\n"
+                        "def caller():\n"
+                        "    target()\n"
+                        "    target()\n");
+  IndexOptions opts{repo, repo / ".qdcg", ""};
+
+  auto r = run_full(opts);
+  REQUIRE(r.status == BuildStatus::Built);
+
+  auto g = snapshot_load(snapshot_path(opts.qdcg_dir, r.snapshot_filename));
+
+  const Node *src = find_node(g, "demo.caller");
+  const Node *dst = find_node(g, "demo.target");
+  REQUIRE(src != nullptr);
+  REQUIRE(dst != nullptr);
+
+  std::vector<std::uint64_t> lines;
+  for (const Edge &edge : g.edges) {
+    if (edge.src == src->id && edge.dst == dst->id &&
+        edge.kind == EdgeKind::Calls)
+      lines.push_back(edge.location.line);
+  }
+
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[0] == 4);
+  CHECK(lines[1] == 5);
+
   fs::remove_all(repo);
 }
 

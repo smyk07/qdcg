@@ -9,7 +9,9 @@ namespace qdcg::core {
 namespace {
 
 constexpr bool same_edge(const Edge &a, const Edge &b) {
-  return a.src == b.src && a.dst == b.dst && a.kind == b.kind;
+  return a.src == b.src && a.dst == b.dst && a.kind == b.kind &&
+         a.location.line == b.location.line &&
+         a.location.column == b.location.column;
 }
 
 constexpr bool edge_less(const Edge &a, const Edge &b) {
@@ -19,7 +21,14 @@ constexpr bool edge_less(const Edge &a, const Edge &b) {
   if (a.dst != b.dst)
     return a.dst < b.dst;
 
-  return static_cast<std::uint8_t>(a.kind) < static_cast<std::uint8_t>(b.kind);
+  if (a.kind != b.kind)
+    return static_cast<std::uint8_t>(a.kind) <
+           static_cast<std::uint8_t>(b.kind);
+
+  if (a.location.line != b.location.line)
+    return a.location.line < b.location.line;
+
+  return a.location.column < b.location.column;
 }
 
 } // namespace

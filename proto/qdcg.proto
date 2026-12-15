@@ -47,10 +47,17 @@ message Node {
   string default_snippet = 8;
 }
 
+message EdgeLocation {
+  uint64 line = 1;
+  uint64 column = 2;
+}
+
 message Edge {
   uint64 src = 1;
   uint64 dst = 2;
   EdgeKind kind = 3;
+  EdgeLocation location = 4;
+  string default_snippet = 5;
 }
 
 message Graph {

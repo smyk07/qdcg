@@ -30,6 +30,9 @@ std::optional<std::string> get_snippet(const std::string &file_path,
 std::optional<std::string> get_snippet(const std::string &file_path,
                                        const Node &node, std::int64_t context);
 
+std::optional<std::string> get_snippet(const std::string &file_path,
+                                       const Edge &edge, std::int64_t context);
+
 nlohmann::ordered_json make_success_response(std::string_view op,
                                              nlohmann::ordered_json results);
 

@@ -378,11 +378,14 @@ void append_call_ref(
   if (target.empty())
     return;
 
+  const EdgeLocation location = edge_location(call);
   res.unresolved_refs.push_back({
       .src_local = nearest_local_definition(call, local_defs),
       .target = std::move(target),
       .kind = EdgeKind::Calls,
-      .line = node_start_line(call),
+      .location = location,
+      .default_snippet =
+          get_default_snippet(source, location.line, location.line),
   });
 }
 
@@ -409,11 +412,14 @@ void append_inherit_refs(TSNode class_node, NodeId class_local,
     if (target.empty())
       continue;
 
+    const EdgeLocation location = edge_location(child);
     res.unresolved_refs.push_back({
         .src_local = class_local,
         .target = std::move(target),
         .kind = EdgeKind::Inherits,
-        .line = node_start_line(child),
+        .location = location,
+        .default_snippet =
+            get_default_snippet(source, location.line, location.line),
     });
   }
 }
@@ -457,6 +463,7 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
         alias_node = child_by_field(child, "alias");
       }
 
+      const EdgeLocation location = edge_location(n);
       res.imports.push_back({
           .src_local = src_local,
           .module = std::string(node_text(name_node, source)),
@@ -465,7 +472,9 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
                                  : std::string{},
           .level = 0,
           .is_from = false,
-          .line = node_start_line(n),
+          .location = location,
+          .default_snippet =
+              get_default_snippet(source, location.line, location.line),
       });
     }
 
@@ -494,6 +503,7 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
         alias_node = child_by_field(child, "alias");
       }
 
+      const EdgeLocation location = edge_location(n);
       res.imports.push_back({
           .src_local = src_local,
           .module = module,
@@ -502,9 +512,12 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
                                  : std::string{},
           .level = level,
           .is_from = true,
-          .line = node_start_line(n),
+          .location = location,
+          .default_snippet =
+              get_default_snippet(source, location.line, location.line),
       });
     } else if (ts_node_type(child) == std::string_view("wildcard_import")) {
+      const EdgeLocation location = edge_location(n);
       res.imports.push_back({
           .src_local = src_local,
           .module = module,
@@ -512,7 +525,9 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
           .alias = {},
           .level = level,
           .is_from = true,
-          .line = node_start_line(n),
+          .location = location,
+          .default_snippet =
+              get_default_snippet(source, location.line, location.line),
       });
     }
   }
@@ -677,11 +692,14 @@ void append_reference_refs(
                       target.find('[') != std::string::npos))
       return true;
 
+    const EdgeLocation location = edge_location(n);
     res.unresolved_refs.push_back({
         .src_local = nearest_local_definition(n, local_defs),
         .target = std::move(target),
         .kind = EdgeKind::References,
-        .line = node_start_line(n),
+        .location = location,
+        .default_snippet =
+            get_default_snippet(source, location.line, location.line),
     });
 
     return true;

@@ -188,6 +188,9 @@ Graph snapshot_load(const std::filesystem::path &path) {
         .src = pe.src(),
         .dst = pe.dst(),
         .kind = from_proto(pe.kind()),
+        .location = {.line = pe.location().line(),
+                     .column = pe.location().column()},
+        .default_snippet = pe.default_snippet(),
     });
   }
 
@@ -225,6 +228,9 @@ void snapshot_save(const Graph &graph, const std::filesystem::path &path) {
     pe->set_src(e.src);
     pe->set_dst(e.dst);
     pe->set_kind(to_proto(e.kind));
+    pe->mutable_location()->set_line(e.location.line);
+    pe->mutable_location()->set_column(e.location.column);
+    pe->set_default_snippet(e.default_snippet);
   }
 
   auto tmp = path;

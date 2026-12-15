@@ -92,4 +92,12 @@ std::uint64_t node_end_line(TSNode node) {
   return static_cast<std::uint64_t>(ts_node_end_point(node).row) + 1;
 }
 
+EdgeLocation edge_location(TSNode node) {
+  const TSPoint point = ts_node_start_point(node);
+  return {
+      .line = static_cast<std::uint64_t>(point.row) + 1,
+      .column = static_cast<std::uint64_t>(point.column),
+  };
+}
+
 } // namespace qdcg::core::lang::ts

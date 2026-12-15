@@ -20,7 +20,8 @@ struct RawRef {
   NodeId src_local;
   std::string target;
   EdgeKind kind;
-  std::uint64_t line;
+  EdgeLocation location{};
+  std::string default_snippet = "";
 };
 
 struct RawImport {
@@ -30,7 +31,8 @@ struct RawImport {
   std::string alias;
   std::uint32_t level;
   bool is_from;
-  std::uint64_t line;
+  EdgeLocation location{};
+  std::string default_snippet = "";
 };
 
 struct SynResult {
@@ -55,6 +57,8 @@ struct SemaEdge {
   NodeId src_local;
   NodeId dst;
   EdgeKind kind;
+  EdgeLocation location{};
+  std::string default_snippet = "";
 };
 
 struct SemaResult {

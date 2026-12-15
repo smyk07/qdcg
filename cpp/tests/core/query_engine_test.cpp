@@ -217,6 +217,45 @@ TEST_CASE("find_def: skips file nodes") {
   CHECK(r["results"].empty());
 }
 
+TEST_CASE("find_refs: context 0 uses edge default snippet") {
+  SnippetFixture f;
+  REQUIRE(f.g.edges.size() == 1);
+  f.g.edges[0].location = {.line = 7, .column = 4};
+  f.g.edges[0].default_snippet = "stored edge\n";
+
+  QueryEngine q(f.g);
+
+  auto r = q.exec_query(
+      QueryRequest{.op = "find_refs", .symbol = "test.target", .context = 0});
+
+  REQUIRE(r["results"].size() == 1);
+  REQUIRE(r["results"][0]["references"].size() == 1);
+  CHECK(r["results"][0]["references"][0]["line"] == 7);
+  CHECK(r["results"][0]["references"][0]["snippet"] == "stored edge\n");
+
+  auto none = q.exec_query(
+      QueryRequest{.op = "find_refs", .symbol = "test.target", .context = -1});
+  REQUIRE(none["results"][0]["references"].size() == 1);
+  CHECK_FALSE(none["results"][0]["references"][0].contains("snippet"));
+}
+
+TEST_CASE("find_refs: positive context expands around edge location") {
+  SnippetFixture f;
+  REQUIRE(f.g.edges.size() == 1);
+  f.g.edges[0].location = {.line = 6, .column = 4};
+  f.g.edges[0].default_snippet = "stored edge\n";
+
+  QueryEngine q(f.g);
+
+  auto r = q.exec_query(
+      QueryRequest{.op = "find_refs", .symbol = "test.target", .context = 1});
+
+  REQUIRE(r["results"].size() == 1);
+  REQUIRE(r["results"][0]["references"].size() == 1);
+  CHECK(r["results"][0]["references"][0]["snippet"] ==
+        "line 5\nline 6\nline 7\n");
+}
+
 TEST_CASE("find_refs: context -1 returns no snippet") {
   SnippetFixture f;
   QueryEngine q(f.g);
