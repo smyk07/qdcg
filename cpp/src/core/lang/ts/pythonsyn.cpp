@@ -1,10 +1,12 @@
 #include "core/errors.hpp"
+#include "core/lang/ts/common.hpp"
 #include "core/lang/ts/cursor.hpp"
 #include "core/lang/ts/pythontsextractor.hpp"
 #include "core/lang/ts/tsextractor.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -116,6 +118,8 @@ Node make_node_with_prefix(TSNode span_node, TSNode name_node, NodeKind kind,
       .file_id = kInvalidNodeId,
       .start_line = node_start_line(span_node),
       .end_line = node_end_line(span_node),
+      .default_snippet = get_default_snippet(source, node_start_line(span_node),
+                                             node_end_line(span_node)),
   };
 }
 

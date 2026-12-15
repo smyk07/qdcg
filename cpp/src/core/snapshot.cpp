@@ -169,6 +169,7 @@ Graph snapshot_load(const std::filesystem::path &path) {
         .file_id = pn.file_id(),
         .start_line = pn.start_line(),
         .end_line = pn.end_line(),
+        .default_snippet = pn.default_snippet(),
     });
   }
 
@@ -208,6 +209,7 @@ void snapshot_save(const Graph &graph, const std::filesystem::path &path) {
     pn->set_file_id(n.file_id);
     pn->set_start_line(n.start_line);
     pn->set_end_line(n.end_line);
+    pn->set_default_snippet(n.default_snippet);
   }
 
   for (const auto &f : graph.files) {

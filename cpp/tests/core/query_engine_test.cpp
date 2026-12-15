@@ -254,6 +254,29 @@ TEST_CASE("find_refs: positive context returns surrounding lines") {
         "line 5\nline 6\nline 7\n");
 }
 
+TEST_CASE("find_def: context behavior with stored default snippet") {
+  SnippetFixture f;
+  const NodeId target = f.g.find_fuzzy("target").front();
+  f.g.nodes[target].default_snippet = "stored\n";
+
+  QueryEngine q(f.g);
+
+  auto no_snippet = q.exec_query(
+      QueryRequest{.op = "find_def", .symbol = "test.target", .context = -1});
+  REQUIRE(no_snippet["results"].size() == 1);
+  CHECK_FALSE(no_snippet["results"][0].contains("snippet"));
+
+  auto stored = q.exec_query(
+      QueryRequest{.op = "find_def", .symbol = "test.target", .context = 0});
+  REQUIRE(stored["results"].size() == 1);
+  CHECK(stored["results"][0]["snippet"] == "stored\n");
+
+  auto expanded = q.exec_query(
+      QueryRequest{.op = "find_def", .symbol = "test.target", .context = 1});
+  REQUIRE(expanded["results"].size() == 1);
+  CHECK(expanded["results"][0]["snippet"] == "line 3\nline 4\nline 5\n");
+}
+
 TEST_CASE("find_def: unknown op returns error envelope") {
   auto [g, fid, nids] = make_single_file_graph();
   QueryEngine q(g);

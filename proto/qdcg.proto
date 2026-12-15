@@ -44,6 +44,7 @@ message Node {
   uint64 file_id = 5;
   uint64 start_line = 6;
   uint64 end_line = 7;
+  string default_snippet = 8;
 }
 
 message Edge {

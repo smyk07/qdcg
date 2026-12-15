@@ -68,8 +68,7 @@ nlohmann::ordered_json find_def(const Graph &graph, const QueryRequest &query) {
         .end_line = node->end_line,
         .kind = node->kind,
         .qualified_name = node->qualified_name,
-        .snippet = get_snippet(file->path, node->start_line, node->end_line,
-                               query.context),
+        .snippet = get_snippet(file->path, *node, query.context),
     });
   }
 

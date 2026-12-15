@@ -59,6 +59,7 @@ struct Node {
   FileId file_id = kInvalidNodeId;
   std::uint64_t start_line = 0;
   std::uint64_t end_line = 0;
+  std::string default_snippet = "";
 };
 
 struct Edge {
