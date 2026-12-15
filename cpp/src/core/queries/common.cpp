@@ -104,6 +104,17 @@ std::optional<std::string> get_snippet(const std::string &file_path,
   return result.str();
 }
 
+std::optional<std::string> get_snippet(const std::string &file_path,
+                                       const Node &node, std::int64_t context) {
+  if (context == -1)
+    return std::nullopt;
+
+  if (context == 0 && !node.default_snippet.empty())
+    return node.default_snippet;
+
+  return get_snippet(file_path, node.start_line, node.end_line, context);
+}
+
 nlohmann::ordered_json make_success_response(std::string_view op,
                                              nlohmann::ordered_json results) {
   return {
