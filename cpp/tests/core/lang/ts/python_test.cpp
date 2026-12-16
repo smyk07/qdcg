@@ -858,3 +858,90 @@ TEST_CASE("PythonTSExtractor: sema preserves multiple call locations") {
   CHECK(calls[1].default_snippet == "    target()\n");
 #endif // _WIN32
 }
+
+TEST_CASE("PythonTSExtractor: extracts declaration modifiers") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-modifiers";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "import abc\n"
+         "import typing\n"
+         "\n"
+         "class Child:\n"
+         "    @staticmethod\n"
+         "    def static_method():\n"
+         "        pass\n"
+         "\n"
+         "    @abc.abstractmethod\n"
+         "    def abstract_method(self):\n"
+         "        pass\n"
+         "\n"
+         "    @typing.override\n"
+         "    def overridden(self):\n"
+         "        pass\n"
+         "\n"
+         "    async def coro(self):\n"
+         "        pass\n"
+         "\n"
+         "@typing.overload\n"
+         "def parse(value):\n"
+         "    ...\n"
+         "\n"
+         "@typing.overload\n"
+         "def parse(value, strict):\n"
+         "    ...\n"
+         "\n"
+         "def parse(value, strict=False):\n"
+         "    return value\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+  std::filesystem::remove_all(repo);
+
+  auto find_node = [&](std::string_view qualified_name) -> const Node * {
+    for (const Node &node : syn.nodes) {
+      if (node.qualified_name == qualified_name)
+        return &node;
+    }
+    return nullptr;
+  };
+
+  const Node *static_method = find_node("test.Child.static_method");
+  REQUIRE(static_method != nullptr);
+  CHECK(static_method->modifiers.is_static);
+  CHECK_FALSE(static_method->modifiers.is_abstract);
+
+  const Node *abstract_method = find_node("test.Child.abstract_method");
+  REQUIRE(abstract_method != nullptr);
+  CHECK(abstract_method->modifiers.is_abstract);
+
+  const Node *overridden = find_node("test.Child.overridden");
+  REQUIRE(overridden != nullptr);
+  CHECK(overridden->modifiers.is_override);
+
+  const Node *coro = find_node("test.Child.coro");
+  REQUIRE(coro != nullptr);
+  CHECK(coro->modifiers.is_async);
+
+  CHECK(static_method->visibility == Visibility::Unknown);
+  CHECK(abstract_method->visibility == Visibility::Unknown);
+
+  int overload_count = 0;
+  int implementation_count = 0;
+  for (const Node &node : syn.nodes) {
+    if (node.qualified_name != "test.parse")
+      continue;
+
+    if (node.modifiers.is_overload)
+      ++overload_count;
+    else
+      ++implementation_count;
+  }
+
+  CHECK(overload_count == 2);
+  CHECK(implementation_count == 1);
+}

@@ -18,6 +18,8 @@ struct ClassNode {
   std::string name;
   std::string qualified_name;
   NodeKind kind;
+  Visibility visibility;
+  NodeModifiers modifiers;
   std::vector<std::uint64_t> base_lines;
 };
 
@@ -37,6 +39,8 @@ nlohmann::ordered_json to_json(const FindSubclassesResult &result) {
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
+        {"visibility", qdcg::core::queries::to_json(node.visibility)},
+        {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
     };
 
     if (!node.base_lines.empty())
@@ -81,6 +85,8 @@ nlohmann::ordered_json find_subclasses(const Graph &graph,
             .name = derived->name,
             .qualified_name = derived->qualified_name,
             .kind = derived->kind,
+            .visibility = derived->visibility,
+            .modifiers = derived->modifiers,
             .base_lines = {},
         });
       }

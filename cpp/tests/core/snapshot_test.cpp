@@ -15,7 +15,15 @@ TEST_CASE("SnapshotStore: round-trip preserves graph") {
                                .qualified_name = "m.foo",
                                .file_id = 0,
                                .start_line = 10,
-                               .end_line = 20});
+                               .end_line = 20,
+                               .visibility = Visibility::Protected,
+                               .modifiers = {
+                                   .is_static = true,
+                                   .is_async = true,
+                                   .is_abstract = true,
+                                   .is_override = true,
+                                   .is_overload = true,
+                               }});
   const NodeId b = g.add_node(
       {.kind = NodeKind::Function, .name = "bar", .qualified_name = "m.bar"});
   g.add_file(
@@ -37,6 +45,12 @@ TEST_CASE("SnapshotStore: round-trip preserves graph") {
   CHECK(loaded.file_count() == g.file_count());
   CHECK(loaded.nodes[a].start_line == 10);
   CHECK(loaded.nodes[a].end_line == 20);
+  CHECK(loaded.nodes[a].visibility == Visibility::Protected);
+  CHECK(loaded.nodes[a].modifiers.is_static);
+  CHECK(loaded.nodes[a].modifiers.is_async);
+  CHECK(loaded.nodes[a].modifiers.is_abstract);
+  CHECK(loaded.nodes[a].modifiers.is_override);
+  CHECK(loaded.nodes[a].modifiers.is_overload);
   CHECK(loaded.files[0].language == Lang::Python);
   CHECK(loaded.find_exact("m.foo").size() == 1);
   CHECK(loaded.out_edges(a).size() == 1);

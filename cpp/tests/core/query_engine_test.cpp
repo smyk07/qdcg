@@ -107,6 +107,11 @@ struct SnippetFixture {
 
 TEST_CASE("find_def: exact match returns one result") {
   auto [g, fid, nids] = make_single_file_graph();
+  g.nodes[nids[2]].visibility = Visibility::Protected;
+  g.nodes[nids[2]].modifiers = {
+      .is_static = true,
+      .is_async = true,
+  };
   QueryEngine q(g);
 
   auto r = q.exec_query(QueryRequest{.op = "find_def", .symbol = "test.main"});
@@ -118,6 +123,10 @@ TEST_CASE("find_def: exact match returns one result") {
   CHECK(r["results"][0]["qualified_name"] == "test.main");
   CHECK(r["results"][0]["start_line"] == 40);
   CHECK(r["results"][0]["end_line"] == 50);
+  CHECK(r["results"][0]["visibility"] == "protected");
+  REQUIRE(r["results"][0]["modifiers"].size() == 2);
+  CHECK(r["results"][0]["modifiers"][0] == "static");
+  CHECK(r["results"][0]["modifiers"][1] == "async");
 }
 
 TEST_CASE("find_def: fuzzy match returns all candidates") {
@@ -451,7 +460,9 @@ TEST_CASE("call_graph: direct caller and callee") {
                        .name = "a",
                        .qualified_name = "a.a",
                        .file_id = fid,
-                       .start_line = 1});
+                       .start_line = 1,
+                       .visibility = Visibility::Public,
+                       .modifiers = {.is_static = true}});
   auto b = g.add_node({.kind = NodeKind::Function,
                        .name = "b",
                        .qualified_name = "a.b",
@@ -472,6 +483,9 @@ TEST_CASE("call_graph: direct caller and callee") {
 
   CHECK(r["results"]["nodes"][0]["name"] == "a");
   CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.a");
+  CHECK(r["results"]["nodes"][0]["visibility"] == "public");
+  REQUIRE(r["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(r["results"]["nodes"][0]["modifiers"][0] == "static");
   CHECK(r["results"]["nodes"][1]["name"] == "b");
   CHECK(r["results"]["nodes"][1]["qualified_name"] == "a.b");
 
@@ -571,6 +585,23 @@ TEST_CASE("call_graph: unknown symbol returns empty") {
   CHECK(r["status"] == true);
   CHECK(r["results"]["nodes"].empty());
   CHECK(r["results"]["edges"].empty());
+}
+
+TEST_CASE("file_context: includes node visibility and modifiers") {
+  auto [g, fid, nids] = make_single_file_graph();
+  g.nodes[nids[2]].visibility = Visibility::Private;
+  g.nodes[nids[2]].modifiers.is_async = true;
+
+  QueryEngine q(g);
+  auto r =
+      q.exec_query(QueryRequest{.op = "file_context", .symbol = "test.py"});
+
+  REQUIRE(r["results"]["nodes"].size() == 4);
+  const auto &main = r["results"]["nodes"][3];
+  CHECK(main["name"] == "main");
+  CHECK(main["visibility"] == "private");
+  REQUIRE(main["modifiers"].size() == 1);
+  CHECK(main["modifiers"][0] == "async");
 }
 
 TEST_CASE("file_context: returns nodes in file, sorted by start_line") {
@@ -706,7 +737,9 @@ TEST_CASE("find_callers: returns direct callers") {
                        .name = "A",
                        .qualified_name = "a.A",
                        .file_id = fid,
-                       .start_line = 1});
+                       .start_line = 1,
+                       .visibility = Visibility::Public,
+                       .modifiers = {.is_static = true}});
   auto b = g.add_node({.kind = NodeKind::Function,
                        .name = "B",
                        .qualified_name = "a.B",
@@ -738,6 +771,9 @@ TEST_CASE("find_callers: returns direct callers") {
   REQUIRE(r["results"]["nodes"].size() == 2);
   CHECK(r["results"]["nodes"][0]["name"] == "A");
   CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.A");
+  CHECK(r["results"]["nodes"][0]["visibility"] == "public");
+  REQUIRE(r["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(r["results"]["nodes"][0]["modifiers"][0] == "static");
   REQUIRE(r["results"]["nodes"][0]["call_sites"].size() == 2);
   CHECK(r["results"]["nodes"][0]["call_sites"][0]["line"] == 5);
   CHECK(r["results"]["nodes"][0]["call_sites"][0]["column"] == 4);
@@ -765,7 +801,9 @@ TEST_CASE("find_callees: returns direct callees") {
                        .name = "B",
                        .qualified_name = "a.B",
                        .file_id = fid,
-                       .start_line = 10});
+                       .start_line = 10,
+                       .visibility = Visibility::Protected,
+                       .modifiers = {.is_async = true}});
   auto c = g.add_node({.kind = NodeKind::Function,
                        .name = "C",
                        .qualified_name = "a.C",
@@ -792,6 +830,9 @@ TEST_CASE("find_callees: returns direct callees") {
   REQUIRE(r["results"]["nodes"].size() == 2);
   CHECK(r["results"]["nodes"][0]["name"] == "B");
   CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.B");
+  CHECK(r["results"]["nodes"][0]["visibility"] == "protected");
+  REQUIRE(r["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(r["results"]["nodes"][0]["modifiers"][0] == "async");
   REQUIRE(r["results"]["nodes"][0]["call_sites"].size() == 2);
   CHECK(r["results"]["nodes"][0]["call_sites"][0]["line"] == 5);
   CHECK(r["results"]["nodes"][0]["call_sites"][1]["line"] == 9);
@@ -823,13 +864,17 @@ TEST_CASE("find_importers and find_imports: direct file imports") {
   auto a = g.add_node({.kind = NodeKind::File,
                        .name = "a.py",
                        .qualified_name = "a.py",
-                       .file_id = a_fid});
+                       .file_id = a_fid,
+                       .visibility = Visibility::Public,
+                       .modifiers = {.is_static = true}});
   auto b_fid =
       g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
   auto b = g.add_node({.kind = NodeKind::File,
                        .name = "b.py",
                        .qualified_name = "b.py",
-                       .file_id = b_fid});
+                       .file_id = b_fid,
+                       .visibility = Visibility::Protected,
+                       .modifiers = {.is_async = true}});
   auto c_fid =
       g.add_file({.path = "c.py", .sha256 = "c", .language = Lang::Python});
   auto c = g.add_node({.kind = NodeKind::File,
@@ -860,6 +905,9 @@ TEST_CASE("find_importers and find_imports: direct file imports") {
   REQUIRE(importers["results"]["nodes"].size() == 2);
   CHECK(importers["results"]["nodes"][0]["file"] == "a.py");
   CHECK(importers["results"]["nodes"][0]["kind"] == "file");
+  CHECK(importers["results"]["nodes"][0]["visibility"] == "public");
+  REQUIRE(importers["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(importers["results"]["nodes"][0]["modifiers"][0] == "static");
   CHECK(importers["results"]["nodes"][0]["import_lines"].size() == 2);
   CHECK(importers["results"]["nodes"][0]["import_lines"][0] == 2);
   CHECK(importers["results"]["nodes"][0]["import_lines"][1] == 7);
@@ -873,6 +921,9 @@ TEST_CASE("find_importers and find_imports: direct file imports") {
   REQUIRE(imports["results"]["nodes"].size() == 1);
   CHECK(imports["results"]["nodes"][0]["file"] == "b.py");
   CHECK(imports["results"]["nodes"][0]["qualified_name"] == "b.py");
+  CHECK(imports["results"]["nodes"][0]["visibility"] == "protected");
+  REQUIRE(imports["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(imports["results"]["nodes"][0]["modifiers"][0] == "async");
   CHECK(imports["results"]["nodes"][0]["import_lines"].size() == 2);
   CHECK(imports["results"]["nodes"][0]["import_lines"][0] == 2);
   CHECK(imports["results"]["nodes"][0]["import_lines"][1] == 7);
@@ -936,7 +987,9 @@ TEST_CASE("find_superclasses: returns direct superclasses") {
                           .name = "Base",
                           .qualified_name = "a.Base",
                           .file_id = fid,
-                          .start_line = 1});
+                          .start_line = 1,
+                          .visibility = Visibility::Public,
+                          .modifiers = {.is_abstract = true}});
   auto mid = g.add_node({.kind = NodeKind::Class,
                          .name = "Mid",
                          .qualified_name = "a.Mid",
@@ -965,6 +1018,9 @@ TEST_CASE("find_superclasses: returns direct superclasses") {
   REQUIRE(mid_super["results"]["nodes"].size() == 1);
   CHECK(mid_super["results"]["nodes"][0]["name"] == "Base");
   CHECK(mid_super["results"]["nodes"][0]["qualified_name"] == "a.Base");
+  CHECK(mid_super["results"]["nodes"][0]["visibility"] == "public");
+  REQUIRE(mid_super["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(mid_super["results"]["nodes"][0]["modifiers"][0] == "abstract");
   CHECK(mid_super["results"]["nodes"][0]["base_lines"][0] == 10);
 
   auto child_super = q.exec_query(
@@ -995,7 +1051,9 @@ TEST_CASE("find_subclasses: returns only direct subclasses") {
                          .name = "Mid",
                          .qualified_name = "a.Mid",
                          .file_id = fid,
-                         .start_line = 10});
+                         .start_line = 10,
+                         .visibility = Visibility::Protected,
+                         .modifiers = {.is_override = true}});
   auto child = g.add_node({.kind = NodeKind::Class,
                            .name = "Child",
                            .qualified_name = "a.Child",
@@ -1027,6 +1085,9 @@ TEST_CASE("find_subclasses: returns only direct subclasses") {
   CHECK(base_sub["status"] == true);
   REQUIRE(base_sub["results"]["nodes"].size() == 2);
   CHECK(base_sub["results"]["nodes"][0]["name"] == "Mid");
+  CHECK(base_sub["results"]["nodes"][0]["visibility"] == "protected");
+  REQUIRE(base_sub["results"]["nodes"][0]["modifiers"].size() == 1);
+  CHECK(base_sub["results"]["nodes"][0]["modifiers"][0] == "override");
   CHECK(base_sub["results"]["nodes"][0]["base_lines"][0] == 10);
   CHECK(base_sub["results"]["nodes"][1]["name"] == "Other");
   CHECK(base_sub["results"]["nodes"][1]["base_lines"][0] == 30);

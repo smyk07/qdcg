@@ -187,3 +187,16 @@ TEST_CASE("Graph: build_indexes keeps distinct edge locations") {
   CHECK(g.edges[1].location.line == 3);
   CHECK(g.edges[1].location.column == 12);
 }
+
+TEST_CASE("Graph: nodes default to unknown visibility and no modifiers") {
+  Graph g;
+  const NodeId a = g.add_node(
+      {.kind = NodeKind::Function, .name = "a", .qualified_name = "mod.a"});
+
+  CHECK(g.nodes[a].visibility == Visibility::Unknown);
+  CHECK_FALSE(g.nodes[a].modifiers.is_static);
+  CHECK_FALSE(g.nodes[a].modifiers.is_async);
+  CHECK_FALSE(g.nodes[a].modifiers.is_abstract);
+  CHECK_FALSE(g.nodes[a].modifiers.is_override);
+  CHECK_FALSE(g.nodes[a].modifiers.is_overload);
+}

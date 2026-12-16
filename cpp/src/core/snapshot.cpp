@@ -108,6 +108,47 @@ EdgeKind from_proto(qdcg::proto::EdgeKind k) {
   return EdgeKind::Unspecified;
 }
 
+qdcg::proto::Visibility to_proto(Visibility v) {
+  switch (v) {
+  case Visibility::Unknown:
+    return qdcg::proto::VISIBILITY_UNSPECIFIED;
+  case Visibility::Public:
+    return qdcg::proto::VISIBILITY_PUBLIC;
+  case Visibility::Protected:
+    return qdcg::proto::VISIBILITY_PROTECTED;
+  case Visibility::Private:
+    return qdcg::proto::VISIBILITY_PRIVATE;
+  case Visibility::PackagePrivate:
+    return qdcg::proto::VISIBILITY_PACKAGE_PRIVATE;
+  case Visibility::Internal:
+    return qdcg::proto::VISIBILITY_INTERNAL;
+  }
+
+  return qdcg::proto::VISIBILITY_UNSPECIFIED;
+}
+
+Visibility from_proto(qdcg::proto::Visibility v) {
+  switch (v) {
+  case qdcg::proto::VISIBILITY_UNSPECIFIED:
+    return Visibility::Unknown;
+  case qdcg::proto::VISIBILITY_PUBLIC:
+    return Visibility::Public;
+  case qdcg::proto::VISIBILITY_PROTECTED:
+    return Visibility::Protected;
+  case qdcg::proto::VISIBILITY_PRIVATE:
+    return Visibility::Private;
+  case qdcg::proto::VISIBILITY_PACKAGE_PRIVATE:
+    return Visibility::PackagePrivate;
+  case qdcg::proto::VISIBILITY_INTERNAL:
+    return Visibility::Internal;
+  case qdcg::proto::Visibility_INT_MIN_SENTINEL_DO_NOT_USE_:
+  case qdcg::proto::Visibility_INT_MAX_SENTINEL_DO_NOT_USE_:
+    return Visibility::Unknown;
+  }
+
+  return Visibility::Unknown;
+}
+
 qdcg::proto::Lang to_proto(Lang k) {
   switch (k) {
   case Lang::Unspecified:
@@ -170,6 +211,15 @@ Graph snapshot_load(const std::filesystem::path &path) {
         .start_line = pn.start_line(),
         .end_line = pn.end_line(),
         .default_snippet = pn.default_snippet(),
+        .visibility = from_proto(pn.visibility()),
+        .modifiers =
+            {
+                .is_static = pn.modifiers().is_static(),
+                .is_async = pn.modifiers().is_async(),
+                .is_abstract = pn.modifiers().is_abstract(),
+                .is_override = pn.modifiers().is_override(),
+                .is_overload = pn.modifiers().is_overload(),
+            },
     });
   }
 
@@ -213,6 +263,12 @@ void snapshot_save(const Graph &graph, const std::filesystem::path &path) {
     pn->set_start_line(n.start_line);
     pn->set_end_line(n.end_line);
     pn->set_default_snippet(n.default_snippet);
+    pn->set_visibility(to_proto(n.visibility));
+    pn->mutable_modifiers()->set_is_static(n.modifiers.is_static);
+    pn->mutable_modifiers()->set_is_async(n.modifiers.is_async);
+    pn->mutable_modifiers()->set_is_abstract(n.modifiers.is_abstract);
+    pn->mutable_modifiers()->set_is_override(n.modifiers.is_override);
+    pn->mutable_modifiers()->set_is_overload(n.modifiers.is_overload);
   }
 
   for (const auto &f : graph.files) {

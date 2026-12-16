@@ -14,6 +14,11 @@ qdcg --list-queries
 
 All query operations are read-only. `-c` / `--context` affects snippet-bearing queries and the traversal depth of `call_graph`; it is ignored by other operations.
 
+Node-returning query results include:
+
+- `visibility`: `unknown`, `public`, `protected`, `private`, `package_private`, or `internal`
+- `modifiers`: an array of active modifiers such as `static`, `async`, `abstract`, `override`, or `overload`
+
 ## `find_def`
 
 Find a definition by exact qualified name, then fall back to fuzzy name matching.

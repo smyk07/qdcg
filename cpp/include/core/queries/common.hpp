@@ -16,6 +16,10 @@ nlohmann::json to_json(NodeKind kind);
 
 nlohmann::json to_json(EdgeKind kind);
 
+nlohmann::json to_json(Visibility visibility);
+
+nlohmann::json to_json(const NodeModifiers &modifiers);
+
 std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
                                               std::string_view symbol);
 

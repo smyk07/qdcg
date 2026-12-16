@@ -51,6 +51,41 @@ nlohmann::json to_json(EdgeKind k) {
   }
 }
 
+nlohmann::json to_json(Visibility visibility) {
+  switch (visibility) {
+  case Visibility::Public:
+    return "public";
+  case Visibility::Protected:
+    return "protected";
+  case Visibility::Private:
+    return "private";
+  case Visibility::PackagePrivate:
+    return "package_private";
+  case Visibility::Internal:
+    return "internal";
+  case Visibility::Unknown:
+  default:
+    return "unknown";
+  }
+}
+
+nlohmann::json to_json(const NodeModifiers &modifiers) {
+  nlohmann::json out = nlohmann::json::array();
+
+  if (modifiers.is_static)
+    out.push_back("static");
+  if (modifiers.is_async)
+    out.push_back("async");
+  if (modifiers.is_abstract)
+    out.push_back("abstract");
+  if (modifiers.is_override)
+    out.push_back("override");
+  if (modifiers.is_overload)
+    out.push_back("overload");
+
+  return out;
+}
+
 std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
                                               std::string_view symbol) {
   std::vector<NodeId> candidates;

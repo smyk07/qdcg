@@ -17,6 +17,8 @@ struct FileNode {
   std::string name;
   std::string qualified_name;
   std::vector<std::uint64_t> import_lines;
+  Visibility visibility;
+  NodeModifiers modifiers;
 };
 
 struct FindImportersResult {
@@ -34,6 +36,8 @@ nlohmann::ordered_json to_json(const FindImportersResult &result) {
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", "file"},
+        {"visibility", qdcg::core::queries::to_json(node.visibility)},
+        {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
     };
 
     if (!node.import_lines.empty())
@@ -72,6 +76,8 @@ nlohmann::ordered_json find_importers(const Graph &graph,
             .name = importer->name,
             .qualified_name = importer->qualified_name,
             .import_lines = {},
+            .visibility = importer->visibility,
+            .modifiers = importer->modifiers,
         });
       }
 

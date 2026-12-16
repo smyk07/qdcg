@@ -123,10 +123,85 @@ Node make_node_with_prefix(TSNode span_node, TSNode name_node, NodeKind kind,
   };
 }
 
+std::string decorator_name(TSNode decorator, std::string_view source) {
+  std::string_view text = node_text(decorator, source);
+
+  if (text.starts_with('@'))
+    text.remove_prefix(1);
+
+  if (const auto paren = text.find('('); paren != std::string_view::npos)
+    text = text.substr(0, paren);
+
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+    text.remove_prefix(1);
+
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' ||
+                           text.back() == '\r' || text.back() == '\n'))
+    text.remove_suffix(1);
+
+  return std::string(text);
+}
+
+bool decorator_matches(std::string_view name, std::string_view expected) {
+  if (name == expected)
+    return true;
+
+  if (name.size() <= expected.size())
+    return false;
+
+  return name.ends_with(expected) &&
+         name[name.size() - expected.size() - 1] == '.';
+}
+
+NodeModifiers extract_modifiers(TSNode n, std::string_view source) {
+  NodeModifiers modifiers;
+
+  if (std::string_view(ts_node_type(n)) == "function_definition") {
+    const std::uint32_t count = ts_node_child_count(n);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      if (std::string_view(ts_node_type(ts_node_child(n, i))) == "async") {
+        modifiers.is_async = true;
+        break;
+      }
+    }
+  }
+
+  const TSNode parent = ts_node_parent(n);
+
+  if (!ts_node_is_null(parent) &&
+      std::string_view(ts_node_type(parent)) == "decorated_definition") {
+    const std::uint32_t count = ts_node_child_count(parent);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const TSNode child = ts_node_child(parent, i);
+
+      if (std::string_view(ts_node_type(child)) != "decorator")
+        continue;
+
+      const std::string name = decorator_name(child, source);
+
+      if (decorator_matches(name, "staticmethod"))
+        modifiers.is_static = true;
+      else if (decorator_matches(name, "abstractmethod") ||
+               decorator_matches(name, "abstractproperty"))
+        modifiers.is_abstract = true;
+      else if (decorator_matches(name, "override"))
+        modifiers.is_override = true;
+      else if (decorator_matches(name, "overload"))
+        modifiers.is_overload = true;
+    }
+  }
+
+  return modifiers;
+}
+
 Node make_node(TSNode span_node, TSNode name_node, NodeKind kind,
                std::string_view source, std::string_view module) {
-  return make_node_with_prefix(span_node, name_node, kind, source,
-                               scope_prefix(span_node, source, module));
+  Node node = make_node_with_prefix(span_node, name_node, kind, source,
+                                    scope_prefix(span_node, source, module));
+  node.modifiers = extract_modifiers(span_node, source);
+  return node;
 }
 
 struct Declarations {

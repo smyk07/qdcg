@@ -18,6 +18,8 @@ struct CallNode {
   std::string name;
   std::string qualified_name;
   NodeKind kind;
+  Visibility visibility;
+  NodeModifiers modifiers;
   std::vector<EdgeLocation> call_sites;
 };
 
@@ -37,6 +39,8 @@ nlohmann::ordered_json to_json(const FindCallersResult &result) {
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
+        {"visibility", qdcg::core::queries::to_json(node.visibility)},
+        {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
     };
 
     if (!node.call_sites.empty()) {
@@ -88,6 +92,8 @@ nlohmann::ordered_json find_callers(const Graph &graph,
             .name = caller->name,
             .qualified_name = caller->qualified_name,
             .kind = caller->kind,
+            .visibility = caller->visibility,
+            .modifiers = caller->modifiers,
             .call_sites = {},
         });
       }
