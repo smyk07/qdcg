@@ -146,6 +146,27 @@ qdcg query file_context path/to/file.py
 
 Returns `nodes` with start line, end line, name, qualified name, and kind.
 
+## `symbol_context`
+
+Return a compact context bundle for a symbol.
+
+```bash
+qdcg query symbol_context pkg.module.function -c 2
+```
+
+Returns:
+
+- `symbol`: queried symbol
+- `definitions`: `find_def` results, including snippets controlled by `--context`
+- `references`: incoming semantic edges from `find_refs`
+- `callers` / `callees`: direct call neighbors with call sites
+- `imports` / `importers`: file-level import relationships for the definition's file
+- `superclasses` / `subclasses`: direct class hierarchy neighbors
+- `overrides`: ancestor methods overridden by the target
+- `overloads`: overload declarations and implementation for the target
+
+All list sections are arrays. `--context -1` disables snippets; `0` uses stored snippets; positive values expand snippets from source.
+
 ## Output envelope
 
 `qdcg` returns JSON. Query results are under `results`; errors use:

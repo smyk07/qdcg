@@ -13,6 +13,7 @@
 #include "core/queries/find_refs.hpp"
 #include "core/queries/find_subclasses.hpp"
 #include "core/queries/find_superclasses.hpp"
+#include "core/queries/symbol_context.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -93,6 +94,11 @@ constexpr QueryEntry kQueries[] = {
         "file_context",
         "List extracted symbols in a file, ordered by line.",
         &queries::file_context,
+    },
+    {
+        "symbol_context",
+        "Return a compact context bundle for a symbol.",
+        &queries::symbol_context,
     },
 };
 

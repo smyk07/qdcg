@@ -724,6 +724,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_overloads: "));
   CHECK(queries.contains("find_overrides: "));
   CHECK(queries.contains("call_graph: "));
+  CHECK(queries.contains("symbol_context: "));
   CHECK(queries.contains("file_context: "));
 }
 
@@ -1278,4 +1279,111 @@ TEST_CASE("find_overrides: returns overridden methods in ancestor classes") {
   auto other_none =
       q.exec_query(QueryRequest{.op = "find_overrides", .symbol = "a.Other.m"});
   CHECK(other_none["results"]["nodes"].empty());
+}
+
+TEST_CASE(
+    "symbol_context: bundles definitions, graph neighbors, and snippets") {
+  Graph g;
+  auto a_fid =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto b_fid =
+      g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
+
+  auto file_a = g.add_node({.kind = NodeKind::File,
+                            .name = "a.py",
+                            .qualified_name = "a.py",
+                            .file_id = a_fid});
+  auto file_b = g.add_node({.kind = NodeKind::File,
+                            .name = "b.py",
+                            .qualified_name = "b.py",
+                            .file_id = b_fid});
+  auto target = g.add_node({.kind = NodeKind::Function,
+                            .name = "target",
+                            .qualified_name = "a.target",
+                            .file_id = a_fid,
+                            .start_line = 4,
+                            .end_line = 4,
+                            .default_snippet = "def target():\n",
+                            .visibility = Visibility::Public,
+                            .modifiers = {.is_async = true}});
+  auto caller = g.add_node({.kind = NodeKind::Function,
+                            .name = "caller",
+                            .qualified_name = "a.caller",
+                            .file_id = a_fid,
+                            .start_line = 8,
+                            .end_line = 10});
+  auto helper = g.add_node({.kind = NodeKind::Function,
+                            .name = "helper",
+                            .qualified_name = "a.helper",
+                            .file_id = a_fid,
+                            .start_line = 14,
+                            .end_line = 16});
+
+  g.add_edge({.src = caller,
+              .dst = target,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 9, .column = 4},
+              .default_snippet = "    target()\n"});
+  g.add_edge({.src = target,
+              .dst = helper,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 5, .column = 4}});
+  g.add_edge({.src = file_a, .dst = file_b, .kind = EdgeKind::Imports});
+  g.add_edge({.src = file_a, .dst = target, .kind = EdgeKind::Contains});
+  g.build_indexes();
+
+  QueryEngine q(g);
+  auto r = q.exec_query(
+      QueryRequest{.op = "symbol_context", .symbol = "a.target", .context = 0});
+
+  CHECK(r["status"] == true);
+  CHECK(r["results"]["symbol"] == "a.target");
+
+  REQUIRE(r["results"]["definitions"].size() == 1);
+  CHECK(r["results"]["definitions"][0]["qualified_name"] == "a.target");
+  CHECK(r["results"]["definitions"][0]["snippet"] == "def target():\n");
+  CHECK(r["results"]["definitions"][0]["visibility"] == "public");
+  REQUIRE(r["results"]["definitions"][0]["modifiers"].size() == 1);
+  CHECK(r["results"]["definitions"][0]["modifiers"][0] == "async");
+
+  REQUIRE(r["results"]["references"].size() == 1);
+  CHECK(r["results"]["references"][0]["file"] == "a.py");
+  REQUIRE(r["results"]["references"][0]["references"].size() == 1);
+  CHECK(r["results"]["references"][0]["references"][0]["line"] == 9);
+  CHECK(r["results"]["references"][0]["references"][0]["snippet"] ==
+        "    target()\n");
+
+  REQUIRE(r["results"]["callers"].size() == 1);
+  CHECK(r["results"]["callers"][0]["qualified_name"] == "a.caller");
+  CHECK(r["results"]["callers"][0]["call_sites"][0]["line"] == 9);
+
+  REQUIRE(r["results"]["callees"].size() == 1);
+  CHECK(r["results"]["callees"][0]["qualified_name"] == "a.helper");
+
+  REQUIRE(r["results"]["imports"].size() == 1);
+  CHECK(r["results"]["imports"][0]["file"] == "b.py");
+  CHECK(r["results"]["importers"].empty());
+  CHECK(r["results"]["superclasses"].empty());
+  CHECK(r["results"]["subclasses"].empty());
+  CHECK(r["results"]["overrides"].empty());
+  CHECK(r["results"]["overloads"].empty());
+}
+
+TEST_CASE("symbol_context: unknown symbol returns empty sections") {
+  auto [g, fid, nids] = make_single_file_graph();
+  QueryEngine q(g);
+
+  auto r = q.exec_query(QueryRequest{.op = "symbol_context", .symbol = "nope"});
+
+  CHECK(r["status"] == true);
+  CHECK(r["results"]["definitions"].empty());
+  CHECK(r["results"]["references"].empty());
+  CHECK(r["results"]["callers"].empty());
+  CHECK(r["results"]["callees"].empty());
+  CHECK(r["results"]["imports"].empty());
+  CHECK(r["results"]["importers"].empty());
+  CHECK(r["results"]["superclasses"].empty());
+  CHECK(r["results"]["subclasses"].empty());
+  CHECK(r["results"]["overrides"].empty());
+  CHECK(r["results"]["overloads"].empty());
 }
