@@ -8,6 +8,8 @@
 #include "core/queries/find_def.hpp"
 #include "core/queries/find_importers.hpp"
 #include "core/queries/find_imports.hpp"
+#include "core/queries/find_overloads.hpp"
+#include "core/queries/find_overrides.hpp"
 #include "core/queries/find_refs.hpp"
 #include "core/queries/find_subclasses.hpp"
 #include "core/queries/find_superclasses.hpp"
@@ -70,6 +72,17 @@ constexpr QueryEntry kQueries[] = {
         "find_subclasses",
         "Find the direct subclasses of a class.",
         &queries::find_subclasses,
+    },
+    {
+        "find_overloads",
+        "Find overload declarations and the implementation for a function or "
+        "method.",
+        &queries::find_overloads,
+    },
+    {
+        "find_overrides",
+        "Find ancestor methods overridden by a method.",
+        &queries::find_overrides,
     },
     {
         "call_graph",

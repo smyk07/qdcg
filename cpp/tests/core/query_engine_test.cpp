@@ -721,6 +721,8 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_imports: "));
   CHECK(queries.contains("find_superclasses: "));
   CHECK(queries.contains("find_subclasses: "));
+  CHECK(queries.contains("find_overloads: "));
+  CHECK(queries.contains("find_overrides: "));
   CHECK(queries.contains("call_graph: "));
   CHECK(queries.contains("file_context: "));
 }
@@ -1121,4 +1123,159 @@ TEST_CASE(
   auto function_super = q.exec_query(
       QueryRequest{.op = "find_superclasses", .symbol = "test.main"});
   CHECK(function_super["results"]["nodes"].empty());
+}
+
+TEST_CASE("find_overloads: returns overload declarations and implementation") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "parse",
+              .qualified_name = "a.parse",
+              .file_id = fid,
+              .start_line = 1,
+              .visibility = Visibility::Public,
+              .modifiers = {.is_overload = true}});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "parse",
+              .qualified_name = "a.parse",
+              .file_id = fid,
+              .start_line = 5,
+              .modifiers = {.is_overload = true}});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "parse",
+              .qualified_name = "a.parse",
+              .file_id = fid,
+              .start_line = 9});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "regular",
+              .qualified_name = "a.regular",
+              .file_id = fid,
+              .start_line = 13});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto r =
+      q.exec_query(QueryRequest{.op = "find_overloads", .symbol = "a.parse"});
+  CHECK(r["status"] == true);
+  REQUIRE(r["results"]["nodes"].size() == 3);
+  CHECK(r["results"]["nodes"][0]["name"] == "parse");
+  CHECK(r["results"]["nodes"][0]["role"] == "overload");
+  CHECK(r["results"]["nodes"][0]["visibility"] == "public");
+  CHECK(r["results"]["nodes"][1]["role"] == "overload");
+  CHECK(r["results"]["nodes"][2]["role"] == "implementation");
+
+  auto regular =
+      q.exec_query(QueryRequest{.op = "find_overloads", .symbol = "a.regular"});
+  CHECK(regular["results"]["nodes"].empty());
+}
+
+TEST_CASE(
+    "find_overloads: duplicate defs without overload marker are ignored") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "parse",
+              .qualified_name = "a.parse",
+              .file_id = fid,
+              .start_line = 1});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "parse",
+              .qualified_name = "a.parse",
+              .file_id = fid,
+              .start_line = 5});
+  g.build_indexes();
+
+  QueryEngine q(g);
+  auto r =
+      q.exec_query(QueryRequest{.op = "find_overloads", .symbol = "a.parse"});
+  CHECK(r["results"]["nodes"].empty());
+}
+
+TEST_CASE("find_overrides: returns overridden methods in ancestor classes") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+
+  auto base = g.add_node({.kind = NodeKind::Class,
+                          .name = "Base",
+                          .qualified_name = "a.Base",
+                          .file_id = fid,
+                          .start_line = 1});
+  auto base_m = g.add_node({.kind = NodeKind::Method,
+                            .name = "m",
+                            .qualified_name = "a.Base.m",
+                            .file_id = fid,
+                            .start_line = 2,
+                            .visibility = Visibility::Protected});
+  auto mid = g.add_node({.kind = NodeKind::Class,
+                         .name = "Mid",
+                         .qualified_name = "a.Mid",
+                         .file_id = fid,
+                         .start_line = 10});
+  auto mid_m = g.add_node({.kind = NodeKind::Method,
+                           .name = "m",
+                           .qualified_name = "a.Mid.m",
+                           .file_id = fid,
+                           .start_line = 11});
+  auto child = g.add_node({.kind = NodeKind::Class,
+                           .name = "Child",
+                           .qualified_name = "a.Child",
+                           .file_id = fid,
+                           .start_line = 20});
+  auto child_m = g.add_node({.kind = NodeKind::Method,
+                             .name = "m",
+                             .qualified_name = "a.Child.m",
+                             .file_id = fid,
+                             .start_line = 21});
+  auto other = g.add_node({.kind = NodeKind::Class,
+                           .name = "Other",
+                           .qualified_name = "a.Other",
+                           .file_id = fid,
+                           .start_line = 30});
+  auto other_m = g.add_node({.kind = NodeKind::Method,
+                             .name = "m",
+                             .qualified_name = "a.Other.m",
+                             .file_id = fid,
+                             .start_line = 31});
+
+  g.add_edge({.src = base, .dst = base_m, .kind = EdgeKind::Contains});
+  g.add_edge({.src = mid, .dst = mid_m, .kind = EdgeKind::Contains});
+  g.add_edge({.src = child, .dst = child_m, .kind = EdgeKind::Contains});
+  g.add_edge({.src = other, .dst = other_m, .kind = EdgeKind::Contains});
+  g.add_edge({.src = mid, .dst = base, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = child, .dst = mid, .kind = EdgeKind::Inherits});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto r =
+      q.exec_query(QueryRequest{.op = "find_overrides", .symbol = "a.Child.m"});
+  CHECK(r["status"] == true);
+  REQUIRE(r["results"]["nodes"].size() == 2);
+  CHECK(r["results"]["nodes"][0]["qualified_name"] == "a.Base.m");
+  CHECK(r["results"]["nodes"][0]["visibility"] == "protected");
+  CHECK(r["results"]["nodes"][1]["qualified_name"] == "a.Mid.m");
+
+  auto none =
+      q.exec_query(QueryRequest{.op = "find_overrides", .symbol = "a.Base.m"});
+  CHECK(none["results"]["nodes"].empty());
+
+  auto other_none =
+      q.exec_query(QueryRequest{.op = "find_overrides", .symbol = "a.Other.m"});
+  CHECK(other_none["results"]["nodes"].empty());
 }

@@ -105,6 +105,27 @@ qdcg query find_subclasses pkg.module.ClassName
 
 Returns direct subclasses as `nodes`, with file, definition line, name, qualified name, kind, and `base_lines` containing the base-class expression line numbers in each subclass. Only direct inheritance edges are returned.
 
+## `find_overloads`
+
+Find overload declarations and the implementation for a function or method.
+
+```bash
+qdcg query find_overloads pkg.module.function
+qdcg query find_overloads pkg.module.ClassName.method
+```
+
+Returns a `nodes` list containing all definitions in the same file and qualified name when the group contains at least one `overload` modifier. Each node includes `role`: `overload` or `implementation`.
+
+## `find_overrides`
+
+Find ancestor methods overridden by a method, traversing the class inheritance chain transitively.
+
+```bash
+qdcg query find_overrides pkg.module.ClassName.method
+```
+
+Returns deduplicated method nodes from ancestor classes with the same method name. Each node includes file, definition line, name, qualified name, kind, visibility, and modifiers.
+
 ## `call_graph`
 
 Traverse outgoing `Calls` edges from a symbol using breadth-first search.
