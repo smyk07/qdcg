@@ -714,6 +714,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   const std::string queries = get_all_queries();
 
   CHECK(queries.contains("find_def: "));
+  CHECK(queries.contains("find_symbols: "));
   CHECK(queries.contains("find_refs: "));
   CHECK(queries.contains("find_callers: "));
   CHECK(queries.contains("find_callees: "));
@@ -1386,4 +1387,67 @@ TEST_CASE("symbol_context: unknown symbol returns empty sections") {
   CHECK(r["results"]["subclasses"].empty());
   CHECK(r["results"]["overrides"].empty());
   CHECK(r["results"]["overloads"].empty());
+}
+
+TEST_CASE("find_symbols: regex matches symbol names") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "parse",
+              .qualified_name = "a.parse",
+              .file_id = fid,
+              .start_line = 1,
+              .visibility = Visibility::Public,
+              .modifiers = {.is_async = true}});
+  g.add_node({.kind = NodeKind::Class,
+              .name = "Parser",
+              .qualified_name = "a.Parser",
+              .file_id = fid,
+              .start_line = 10});
+  g.add_node({.kind = NodeKind::Method,
+              .name = "parse",
+              .qualified_name = "a.Parser.parse",
+              .file_id = fid,
+              .start_line = 11});
+  g.add_node({.kind = NodeKind::Variable,
+              .name = "value",
+              .qualified_name = "a.value",
+              .file_id = fid,
+              .start_line = 20});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto by_name =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "parse"});
+  CHECK(by_name["status"] == true);
+  REQUIRE(by_name["results"]["nodes"].size() == 2);
+  CHECK(by_name["results"]["nodes"][0]["name"] == "parse");
+  CHECK(by_name["results"]["nodes"][0]["qualified_name"] == "a.parse");
+  CHECK(by_name["results"]["nodes"][0]["visibility"] == "public");
+  CHECK(by_name["results"]["nodes"][0]["modifiers"][0] == "async");
+  CHECK(by_name["results"]["nodes"][1]["qualified_name"] == "a.Parser.parse");
+
+  auto by_class_name =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^Parser$"});
+  REQUIRE(by_class_name["results"]["nodes"].size() == 1);
+  CHECK(by_class_name["results"]["nodes"][0]["name"] == "Parser");
+
+  auto by_qualified_only =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^a\\.Parser"});
+  CHECK(by_qualified_only["results"]["nodes"].empty());
+
+  auto file_only =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "a\\.py"});
+  CHECK(file_only["results"]["nodes"].empty());
+
+  auto invalid =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "["});
+  CHECK(invalid["status"] == false);
+  CHECK(invalid["error"].get<std::string>().starts_with("invalid regex: "));
 }

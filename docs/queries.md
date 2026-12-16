@@ -29,6 +29,17 @@ qdcg query find_def pkg.module.function -c 2
 
 Returns definitions with file, line range, node kind, qualified name, and an optional snippet.
 
+## `find_symbols`
+
+Search symbols by name regular expression.
+
+```bash
+qdcg query find_symbols '^parse'
+qdcg query find_symbols 'pkg\\.module\\.Handler.*'
+```
+
+Returns all matching non-file symbol nodes as `nodes`, including file, definition line, name, qualified name, kind, visibility, and modifiers. Matching is performed against the symbol name only, using case-sensitive ECMAScript regex syntax. Results are sorted by file, line, and qualified name. Invalid regexes return an error response.
+
 ## `find_refs`
 
 Find incoming references, calls, imports, and inheritance edges for a symbol.

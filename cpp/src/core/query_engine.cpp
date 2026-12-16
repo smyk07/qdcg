@@ -13,6 +13,7 @@
 #include "core/queries/find_refs.hpp"
 #include "core/queries/find_subclasses.hpp"
 #include "core/queries/find_superclasses.hpp"
+#include "core/queries/find_symbols.hpp"
 #include "core/queries/symbol_context.hpp"
 
 #include <nlohmann/json.hpp>
@@ -38,6 +39,11 @@ constexpr QueryEntry kQueries[] = {
         "find_def",
         "Find a definition by qualified name, then fuzzy name.",
         &queries::find_def,
+    },
+    {
+        "find_symbols",
+        "Search symbols by name regex.",
+        &queries::find_symbols,
     },
     {
         "find_refs",
