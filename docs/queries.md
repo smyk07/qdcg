@@ -183,6 +183,17 @@ qdcg query find_enclosing_symbol path/to/file.py:42 -c 2
 
 The symbol argument must use the form `<path>:<line>`. Paths are normalized before matching against indexed files. Returns `nodes` containing zero or one node with file, start line, end line, name, qualified name, kind, visibility, modifiers, and an optional snippet controlled by `--context`. Variables, parameters, and file nodes are ignored. Invalid locations return an error response.
 
+## `file_summary`
+
+Return a compact outline of a file's resolved internal imports and top-level symbols.
+
+```bash
+qdcg query file_summary path/to/file.py
+qdcg query file_summary pkg.module
+```
+
+Accepts a file path or Python module name. Returns `file`, `name`, `line_count`, `imports` (`file` plus `import_lines`), and top-level `symbols` with line range, name, qualified name, kind, visibility, and modifiers. Nested classes, methods, parameters, and local variables are excluded using the graph's `Contains` ownership edges. External/unresolved imports are omitted. Unknown files return an empty summary, and `--context` is ignored.
+
 ## `symbol_context`
 
 Return a compact context bundle for a symbol.

@@ -3,6 +3,7 @@
 #include "core/queries/call_graph.hpp"
 #include "core/queries/common.hpp"
 #include "core/queries/file_context.hpp"
+#include "core/queries/file_summary.hpp"
 #include "core/queries/find_callees.hpp"
 #include "core/queries/find_callers.hpp"
 #include "core/queries/find_def.hpp"
@@ -114,6 +115,11 @@ constexpr QueryEntry kQueries[] = {
         "file_context",
         "List extracted symbols in a file, ordered by line.",
         &queries::file_context,
+    },
+    {
+        "file_summary",
+        "Return a compact outline of a file's imports and top-level symbols.",
+        &queries::file_summary,
     },
     {
         "symbol_context",

@@ -729,6 +729,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("call_graph: "));
   CHECK(queries.contains("symbol_context: "));
   CHECK(queries.contains("file_context: "));
+  CHECK(queries.contains("file_summary: "));
 }
 
 TEST_CASE("find_callers: returns direct callers") {
@@ -1796,4 +1797,171 @@ TEST_CASE("find_most_called: directory scopes include all files beneath path") {
   auto root = q.exec_query(
       QueryRequest{.op = "find_most_called", .symbol = ".", .context = 10});
   REQUIRE(root["results"]["nodes"].size() == 4);
+}
+
+TEST_CASE("file_summary: lists imports and top-level symbols only") {
+  Graph g;
+  auto fid_a =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto fid_b =
+      g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
+  auto fid_c =
+      g.add_file({.path = "c.py", .sha256 = "c", .language = Lang::Python});
+  auto fid_empty =
+      g.add_file({.path = "empty.py", .sha256 = "e", .language = Lang::Python});
+
+  auto file_a = g.add_node({.kind = NodeKind::File,
+                            .name = "a.py",
+                            .qualified_name = "a.py",
+                            .file_id = fid_a,
+                            .start_line = 1,
+                            .end_line = 80});
+  auto file_b = g.add_node({.kind = NodeKind::File,
+                            .name = "b.py",
+                            .qualified_name = "b.py",
+                            .file_id = fid_b,
+                            .start_line = 1,
+                            .end_line = 20});
+  auto file_c = g.add_node({.kind = NodeKind::File,
+                            .name = "c.py",
+                            .qualified_name = "c.py",
+                            .file_id = fid_c,
+                            .start_line = 1,
+                            .end_line = 30});
+  g.add_node({.kind = NodeKind::File,
+              .name = "empty.py",
+              .qualified_name = "empty.py",
+              .file_id = fid_empty,
+              .start_line = 1,
+              .end_line = 5});
+
+  auto top_class =
+      g.add_node({.kind = NodeKind::Class,
+                  .name = "Parser",
+                  .qualified_name = "a.Parser",
+                  .file_id = fid_a,
+                  .start_line = 5,
+                  .end_line = 40,
+                  .visibility = Visibility::Protected,
+                  .modifiers = {.is_static = true, .is_abstract = true}});
+  auto method = g.add_node({.kind = NodeKind::Method,
+                            .name = "parse",
+                            .qualified_name = "a.Parser.parse",
+                            .file_id = fid_a,
+                            .start_line = 10,
+                            .end_line = 20});
+  auto parameter = g.add_node({.kind = NodeKind::Parameter,
+                               .name = "self",
+                               .qualified_name = "a.Parser.parse.self",
+                               .file_id = fid_a,
+                               .start_line = 10,
+                               .end_line = 10});
+  auto local = g.add_node({.kind = NodeKind::Variable,
+                           .name = "value",
+                           .qualified_name = "a.Parser.parse.value",
+                           .file_id = fid_a,
+                           .start_line = 12,
+                           .end_line = 12});
+  auto nested_class = g.add_node({.kind = NodeKind::Class,
+                                  .name = "Inner",
+                                  .qualified_name = "a.Parser.Inner",
+                                  .file_id = fid_a,
+                                  .start_line = 25,
+                                  .end_line = 35});
+  auto top_func = g.add_node({.kind = NodeKind::Function,
+                              .name = "main",
+                              .qualified_name = "a.main",
+                              .file_id = fid_a,
+                              .start_line = 45,
+                              .end_line = 60});
+  auto top_var = g.add_node({.kind = NodeKind::Variable,
+                             .name = "CONFIG",
+                             .qualified_name = "a.CONFIG",
+                             .file_id = fid_a,
+                             .start_line = 65,
+                             .end_line = 65});
+
+  for (NodeId id :
+       {top_class, method, parameter, local, nested_class, top_func, top_var}) {
+    g.add_edge({.src = file_a, .dst = id, .kind = EdgeKind::Contains});
+  }
+  g.add_edge({.src = top_class, .dst = method, .kind = EdgeKind::Contains});
+  g.add_edge(
+      {.src = top_class, .dst = nested_class, .kind = EdgeKind::Contains});
+  g.add_edge({.src = method, .dst = parameter, .kind = EdgeKind::Contains});
+  g.add_edge({.src = method, .dst = local, .kind = EdgeKind::Contains});
+
+  g.add_edge({.src = file_a,
+              .dst = file_b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 2, .column = 1}});
+  g.add_edge({.src = file_a,
+              .dst = file_b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 3, .column = 1}});
+  g.add_edge({.src = file_a,
+              .dst = file_b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 3, .column = 8}});
+  g.add_edge({.src = file_a,
+              .dst = file_c,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 4, .column = 1}});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto summary =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "a.py"});
+  CHECK(summary["status"] == true);
+  CHECK(summary["results"]["file"] == "a.py");
+  CHECK(summary["results"]["name"] == "a.py");
+  CHECK(summary["results"]["line_count"] == 80);
+  REQUIRE(summary["results"]["imports"].size() == 2);
+  CHECK(summary["results"]["imports"][0]["file"] == "b.py");
+  CHECK(summary["results"]["imports"][0]["import_lines"] ==
+        std::vector<int>{2, 3});
+  CHECK(summary["results"]["imports"][1]["file"] == "c.py");
+  CHECK(summary["results"]["imports"][1]["import_lines"] ==
+        std::vector<int>{4});
+
+  REQUIRE(summary["results"]["symbols"].size() == 3);
+  const auto &symbols = summary["results"]["symbols"];
+  CHECK(symbols[0]["name"] == "Parser");
+  CHECK(symbols[0]["qualified_name"] == "a.Parser");
+  CHECK(symbols[0]["kind"] == "class");
+  CHECK(symbols[0]["start_line"] == 5);
+  CHECK(symbols[0]["end_line"] == 40);
+  CHECK(symbols[0]["visibility"] == "protected");
+  CHECK(symbols[0]["modifiers"] ==
+        std::vector<std::string>{"static", "abstract"});
+  CHECK(symbols[1]["name"] == "main");
+  CHECK(symbols[1]["kind"] == "function");
+  CHECK(symbols[2]["name"] == "CONFIG");
+  CHECK(symbols[2]["kind"] == "variable");
+
+  auto normalized =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "./a.py"});
+  CHECK(normalized["results"]["file"] == "a.py");
+
+  auto module = q.exec_query(QueryRequest{.op = "file_summary", .symbol = "a"});
+  CHECK(module["results"]["file"] == "a.py");
+
+  auto empty =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "empty.py"});
+  CHECK(empty["status"] == true);
+  CHECK(empty["results"]["file"] == "empty.py");
+  CHECK(empty["results"]["name"] == "empty.py");
+  CHECK(empty["results"]["line_count"] == 5);
+  CHECK(empty["results"]["imports"].empty());
+  CHECK(empty["results"]["symbols"].empty());
+
+  auto unknown =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "nope.py"});
+  CHECK(unknown["status"] == true);
+  CHECK(unknown["results"]["file"] == "");
+  CHECK(unknown["results"]["name"] == "");
+  CHECK(unknown["results"]["line_count"] == 0);
+  CHECK(unknown["results"]["imports"].empty());
+  CHECK(unknown["results"]["symbols"].empty());
 }
