@@ -61,6 +61,12 @@ struct NodeModifiers {
   bool is_overload = false;
 };
 
+struct Decorator {
+  std::string name;
+  std::string args;
+  std::uint64_t line = 0;
+};
+
 struct FileRecord {
   FileId id = kInvalidNodeId;
   std::string path;
@@ -79,6 +85,7 @@ struct Node {
   std::string default_snippet = "";
   Visibility visibility = Visibility::Unknown;
   NodeModifiers modifiers{};
+  std::vector<Decorator> decorators{};
 };
 
 struct EdgeLocation {

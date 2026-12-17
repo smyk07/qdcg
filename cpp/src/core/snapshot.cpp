@@ -203,6 +203,17 @@ Graph snapshot_load(const std::filesystem::path &path) {
 
   g.nodes.reserve(pb.nodes_size());
   for (const auto &pn : pb.nodes()) {
+    std::vector<Decorator> decorators;
+    decorators.reserve(static_cast<std::size_t>(pn.decorators_size()));
+
+    for (const auto &pd : pn.decorators()) {
+      decorators.push_back(Decorator{
+          .name = pd.name(),
+          .args = pd.args(),
+          .line = pd.line(),
+      });
+    }
+
     g.add_node(Node{
         .kind = from_proto(pn.kind()),
         .name = pn.name(),
@@ -220,6 +231,7 @@ Graph snapshot_load(const std::filesystem::path &path) {
                 .is_override = pn.modifiers().is_override(),
                 .is_overload = pn.modifiers().is_overload(),
             },
+        .decorators = std::move(decorators),
     });
   }
 
@@ -269,6 +281,13 @@ void snapshot_save(const Graph &graph, const std::filesystem::path &path) {
     pn->mutable_modifiers()->set_is_abstract(n.modifiers.is_abstract);
     pn->mutable_modifiers()->set_is_override(n.modifiers.is_override);
     pn->mutable_modifiers()->set_is_overload(n.modifiers.is_overload);
+
+    for (const auto &decorator : n.decorators) {
+      auto *pd = pn->add_decorators();
+      pd->set_name(decorator.name);
+      pd->set_args(decorator.args);
+      pd->set_line(decorator.line);
+    }
   }
 
   for (const auto &f : graph.files) {

@@ -945,3 +945,69 @@ TEST_CASE("PythonTSExtractor: extracts declaration modifiers") {
   CHECK(overload_count == 2);
   CHECK(implementation_count == 1);
 }
+
+TEST_CASE("PythonTSExtractor: extracts generic decorator metadata") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-decorators";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "@app.get(\"/\")\n"
+         "@auth.require(\"admin\", role=\"editor\")\n"
+         "def handler():\n"
+         "    pass\n"
+         "\n"
+         "@dataclass(frozen=True)\n"
+         "class Model:\n"
+         "    @app.route(\"/value\")\n"
+         "    @staticmethod\n"
+         "    def value(self):\n"
+         "        return 1\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+  std::filesystem::remove_all(repo);
+
+  auto find_node = [&](std::string_view qualified_name) -> const Node * {
+    for (const Node &node : syn.nodes) {
+      if (node.qualified_name == qualified_name)
+        return &node;
+    }
+    return nullptr;
+  };
+
+  const Node *handler = find_node("test.handler");
+  REQUIRE(handler != nullptr);
+  REQUIRE(handler->decorators.size() == 2);
+  CHECK(handler->decorators[0].name == "app.get");
+  CHECK(handler->decorators[0].args == "\"/\"");
+  CHECK(handler->decorators[0].line == 1);
+  CHECK(handler->decorators[1].name == "auth.require");
+  CHECK(handler->decorators[1].args == "\"admin\", role=\"editor\"");
+  CHECK(handler->decorators[1].line == 2);
+
+  const Node *model = find_node("test.Model");
+  REQUIRE(model != nullptr);
+  REQUIRE(model->decorators.size() == 1);
+  CHECK(model->decorators[0].name == "dataclass");
+  CHECK(model->decorators[0].args == "frozen=True");
+  CHECK(model->decorators[0].line == 6);
+
+  const Node *value = find_node("test.Model.value");
+  REQUIRE(value != nullptr);
+  REQUIRE(value->decorators.size() == 2);
+  CHECK(value->decorators[0].name == "app.route");
+  CHECK(value->decorators[0].args == "\"/value\"");
+  CHECK(value->decorators[0].line == 8);
+  CHECK(value->decorators[1].name == "staticmethod");
+  CHECK(value->decorators[1].args.empty());
+  CHECK(value->decorators[1].line == 9);
+  CHECK(value->modifiers.is_static);
+
+  const Node *self = find_node("test.Model.value.self");
+  REQUIRE(self != nullptr);
+  CHECK(self->decorators.empty());
+}

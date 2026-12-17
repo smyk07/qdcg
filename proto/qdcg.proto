@@ -46,6 +46,12 @@ message NodeModifiers {
   bool is_overload = 5;
 }
 
+message Decorator {
+  string name = 1;
+  string args = 2;
+  uint64 line = 3;
+}
+
 message File {
   uint64 id = 1;
   string path = 2;
@@ -64,6 +70,7 @@ message Node {
   string default_snippet = 8;
   Visibility visibility = 9;
   NodeModifiers modifiers = 10;
+  repeated Decorator decorators = 11;
 }
 
 message EdgeLocation {

@@ -196,11 +196,68 @@ NodeModifiers extract_modifiers(TSNode n, std::string_view source) {
   return modifiers;
 }
 
+std::vector<Decorator> extract_decorators(TSNode n, std::string_view source) {
+  std::vector<Decorator> decorators;
+
+  const TSNode parent = ts_node_parent(n);
+
+  if (ts_node_is_null(parent) ||
+      std::string_view(ts_node_type(parent)) != "decorated_definition")
+    return decorators;
+
+  const std::uint32_t count = ts_node_child_count(parent);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode child = ts_node_child(parent, i);
+
+    if (std::string_view(ts_node_type(child)) != "decorator")
+      continue;
+
+    Decorator decorator{
+        .name = decorator_name(child, source),
+        .args = {},
+        .line = node_start_line(child),
+    };
+
+    TSNode expression{};
+    const std::uint32_t child_count = ts_node_child_count(child);
+
+    for (std::uint32_t j = 0; j < child_count; ++j) {
+      const TSNode candidate = ts_node_child(child, j);
+
+      if (ts_node_is_named(candidate)) {
+        expression = candidate;
+        break;
+      }
+    }
+
+    if (!ts_node_is_null(expression) &&
+        std::string_view(ts_node_type(expression)) == "call") {
+      const TSNode arguments = child_by_field(expression, "arguments");
+
+      if (!ts_node_is_null(arguments)) {
+        std::string_view args_text = node_text(arguments, source);
+
+        if (args_text.size() >= 2 && args_text.front() == '(' &&
+            args_text.back() == ')')
+          args_text = args_text.substr(1, args_text.size() - 2);
+
+        decorator.args = std::string(args_text);
+      }
+    }
+
+    decorators.push_back(std::move(decorator));
+  }
+
+  return decorators;
+}
+
 Node make_node(TSNode span_node, TSNode name_node, NodeKind kind,
                std::string_view source, std::string_view module) {
   Node node = make_node_with_prefix(span_node, name_node, kind, source,
                                     scope_prefix(span_node, source, module));
   node.modifiers = extract_modifiers(span_node, source);
+  node.decorators = extract_decorators(span_node, source);
   return node;
 }
 

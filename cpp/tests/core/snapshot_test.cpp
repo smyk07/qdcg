@@ -10,20 +10,26 @@ using namespace qdcg::core;
 
 TEST_CASE("SnapshotStore: round-trip preserves graph") {
   Graph g;
-  const NodeId a = g.add_node({.kind = NodeKind::Function,
-                               .name = "foo",
-                               .qualified_name = "m.foo",
-                               .file_id = 0,
-                               .start_line = 10,
-                               .end_line = 20,
-                               .visibility = Visibility::Protected,
-                               .modifiers = {
-                                   .is_static = true,
-                                   .is_async = true,
-                                   .is_abstract = true,
-                                   .is_override = true,
-                                   .is_overload = true,
-                               }});
+  const NodeId a =
+      g.add_node({.kind = NodeKind::Function,
+                  .name = "foo",
+                  .qualified_name = "m.foo",
+                  .file_id = 0,
+                  .start_line = 10,
+                  .end_line = 20,
+                  .visibility = Visibility::Protected,
+                  .modifiers =
+                      {
+                          .is_static = true,
+                          .is_async = true,
+                          .is_abstract = true,
+                          .is_override = true,
+                          .is_overload = true,
+                      },
+                  .decorators = {
+                      {.name = "app.get", .args = "\"/\"", .line = 9},
+                      {.name = "staticmethod", .args = "", .line = 8},
+                  }});
   const NodeId b = g.add_node(
       {.kind = NodeKind::Function, .name = "bar", .qualified_name = "m.bar"});
   g.add_file(
@@ -51,6 +57,13 @@ TEST_CASE("SnapshotStore: round-trip preserves graph") {
   CHECK(loaded.nodes[a].modifiers.is_abstract);
   CHECK(loaded.nodes[a].modifiers.is_override);
   CHECK(loaded.nodes[a].modifiers.is_overload);
+  REQUIRE(loaded.nodes[a].decorators.size() == 2);
+  CHECK(loaded.nodes[a].decorators[0].name == "app.get");
+  CHECK(loaded.nodes[a].decorators[0].args == "\"/\"");
+  CHECK(loaded.nodes[a].decorators[0].line == 9);
+  CHECK(loaded.nodes[a].decorators[1].name == "staticmethod");
+  CHECK(loaded.nodes[a].decorators[1].args.empty());
+  CHECK(loaded.nodes[a].decorators[1].line == 8);
   CHECK(loaded.files[0].language == Lang::Python);
   CHECK(loaded.find_exact("m.foo").size() == 1);
   CHECK(loaded.out_edges(a).size() == 1);

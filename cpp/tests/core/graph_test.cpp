@@ -199,4 +199,5 @@ TEST_CASE("Graph: nodes default to unknown visibility and no modifiers") {
   CHECK_FALSE(g.nodes[a].modifiers.is_abstract);
   CHECK_FALSE(g.nodes[a].modifiers.is_override);
   CHECK_FALSE(g.nodes[a].modifiers.is_overload);
+  CHECK(g.nodes[a].decorators.empty());
 }
