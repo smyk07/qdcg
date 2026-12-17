@@ -8,6 +8,7 @@
 #include "core/queries/find_callers.hpp"
 #include "core/queries/find_decorated.hpp"
 #include "core/queries/find_def.hpp"
+#include "core/queries/find_dependents.hpp"
 #include "core/queries/find_enclosing_symbol.hpp"
 #include "core/queries/find_importers.hpp"
 #include "core/queries/find_imports.hpp"
@@ -53,6 +54,12 @@ constexpr QueryEntry kQueries[] = {
         "find_decorated",
         "Find symbols with a decorator name matching a regex.",
         &queries::find_decorated,
+    },
+    {
+        "find_dependents",
+        "Traverse incoming dependency edges to find symbols affected by a "
+        "change.",
+        &queries::find_dependents,
     },
     {
         "find_enclosing_symbol",

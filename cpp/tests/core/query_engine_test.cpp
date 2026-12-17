@@ -716,6 +716,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_def: "));
   CHECK(queries.contains("find_symbols: "));
   CHECK(queries.contains("find_decorated: "));
+  CHECK(queries.contains("find_dependents: "));
   CHECK(queries.contains("find_enclosing_symbol: "));
   CHECK(queries.contains("find_most_called: "));
   CHECK(queries.contains("find_refs: "));
@@ -2282,4 +2283,248 @@ TEST_CASE("find_decorated: matches decorator names with regex") {
       q.exec_query(QueryRequest{.op = "find_decorated", .symbol = "["});
   CHECK(invalid["status"] == false);
   CHECK(invalid["error"].get<std::string>().starts_with("invalid regex: "));
+}
+
+TEST_CASE("find_dependents: reverse traverses dependency edges") {
+  Graph g;
+  auto fid_a =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto fid_b =
+      g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
+  auto fid_c =
+      g.add_file({.path = "c.py", .sha256 = "c", .language = Lang::Python});
+  auto file_a = g.add_node({.kind = NodeKind::File,
+                            .name = "a.py",
+                            .qualified_name = "a.py",
+                            .file_id = fid_a,
+                            .start_line = 1,
+                            .end_line = 100});
+  auto file_b = g.add_node({.kind = NodeKind::File,
+                            .name = "b.py",
+                            .qualified_name = "b.py",
+                            .file_id = fid_b,
+                            .start_line = 1,
+                            .end_line = 100});
+  auto file_c = g.add_node({.kind = NodeKind::File,
+                            .name = "c.py",
+                            .qualified_name = "c.py",
+                            .file_id = fid_c,
+                            .start_line = 1,
+                            .end_line = 100});
+
+  auto target = g.add_node(
+      {.kind = NodeKind::Function,
+       .name = "target",
+       .qualified_name = "a.target",
+       .file_id = fid_a,
+       .start_line = 10,
+       .end_line = 12,
+       .visibility = Visibility::Public,
+       .modifiers = {.is_async = true},
+       .decorators = {{.name = "app.get", .args = "\"/\"", .line = 9}}});
+  auto direct_caller = g.add_node({.kind = NodeKind::Function,
+                                   .name = "direct_caller",
+                                   .qualified_name = "a.direct_caller",
+                                   .file_id = fid_a,
+                                   .start_line = 20,
+                                   .end_line = 22});
+  auto referencer = g.add_node({.kind = NodeKind::Function,
+                                .name = "referencer",
+                                .qualified_name = "a.referencer",
+                                .file_id = fid_a,
+                                .start_line = 30,
+                                .end_line = 32});
+  auto second_hop = g.add_node({.kind = NodeKind::Function,
+                                .name = "second_hop",
+                                .qualified_name = "a.second_hop",
+                                .file_id = fid_a,
+                                .start_line = 40,
+                                .end_line = 42});
+  auto third_hop = g.add_node({.kind = NodeKind::Function,
+                               .name = "third_hop",
+                               .qualified_name = "a.third_hop",
+                               .file_id = fid_a,
+                               .start_line = 50,
+                               .end_line = 52});
+  auto base = g.add_node({.kind = NodeKind::Class,
+                          .name = "Base",
+                          .qualified_name = "a.Base",
+                          .file_id = fid_a,
+                          .start_line = 60,
+                          .end_line = 62});
+  auto child = g.add_node({.kind = NodeKind::Class,
+                           .name = "Child",
+                           .qualified_name = "a.Child",
+                           .file_id = fid_a,
+                           .start_line = 70,
+                           .end_line = 72});
+
+  for (NodeId id : {target, direct_caller, referencer, second_hop, third_hop,
+                    base, child}) {
+    g.add_edge({.src = file_a, .dst = id, .kind = EdgeKind::Contains});
+  }
+
+  g.add_edge({.src = direct_caller,
+              .dst = target,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 21, .column = 1}});
+  g.add_edge({.src = direct_caller,
+              .dst = target,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 22, .column = 1}});
+  g.add_edge({.src = referencer,
+              .dst = target,
+              .kind = EdgeKind::References,
+              .location = {.line = 31, .column = 1}});
+  g.add_edge({.src = second_hop,
+              .dst = direct_caller,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 41, .column = 1}});
+  g.add_edge({.src = third_hop,
+              .dst = second_hop,
+              .kind = EdgeKind::References,
+              .location = {.line = 51, .column = 1}});
+  g.add_edge({.src = target,
+              .dst = target,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 11, .column = 1}});
+  g.add_edge({.src = child,
+              .dst = base,
+              .kind = EdgeKind::Inherits,
+              .location = {.line = 70, .column = 1}});
+  g.add_edge({.src = file_b,
+              .dst = file_a,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 1, .column = 1}});
+  g.add_edge({.src = file_c,
+              .dst = file_b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 1, .column = 1}});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto find_node =
+      [](const nlohmann::ordered_json &nodes,
+         std::string_view qualified_name) -> const nlohmann::ordered_json * {
+    for (const auto &node : nodes) {
+      if (node["qualified_name"] == qualified_name)
+        return &node;
+    }
+    return nullptr;
+  };
+
+  auto two_hops = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "a.target", .context = 2});
+  CHECK(two_hops["status"] == true);
+  REQUIRE(two_hops["results"]["nodes"].size() == 4);
+  const auto *target_node = find_node(two_hops["results"]["nodes"], "a.target");
+  const auto *caller_node =
+      find_node(two_hops["results"]["nodes"], "a.direct_caller");
+  const auto *ref_node =
+      find_node(two_hops["results"]["nodes"], "a.referencer");
+  const auto *second_node =
+      find_node(two_hops["results"]["nodes"], "a.second_hop");
+  REQUIRE(target_node != nullptr);
+  REQUIRE(caller_node != nullptr);
+  REQUIRE(ref_node != nullptr);
+  REQUIRE(second_node != nullptr);
+  CHECK((*target_node)["depth"] == 0);
+  CHECK((*target_node)["kind"] == "function");
+  CHECK((*target_node)["visibility"] == "public");
+  CHECK((*target_node)["modifiers"][0] == "async");
+  CHECK((*target_node)["decorators"][0]["name"] == "app.get");
+  CHECK((*caller_node)["depth"] == 1);
+  CHECK((*ref_node)["depth"] == 1);
+  CHECK((*second_node)["depth"] == 2);
+  CHECK(find_node(two_hops["results"]["nodes"], "a.third_hop") == nullptr);
+  CHECK(find_node(two_hops["results"]["nodes"], "a.py") == nullptr);
+
+  const auto &edges = two_hops["results"]["edges"];
+  REQUIRE(edges.size() == 4);
+  int caller_edges = 0;
+  bool found_reference = false;
+  bool found_second_hop = false;
+  for (const auto &edge : edges) {
+    const std::string kind = edge["kind"];
+    CHECK(kind != "contains");
+
+    if (edge["src"] == (*caller_node)["id"] &&
+        edge["dst"] == (*target_node)["id"] && kind == "calls") {
+      ++caller_edges;
+    }
+    if (edge["src"] == (*ref_node)["id"] &&
+        edge["dst"] == (*target_node)["id"] && kind == "references" &&
+        edge["line"] == 31) {
+      found_reference = true;
+    }
+    if (edge["src"] == (*second_node)["id"] &&
+        edge["dst"] == (*caller_node)["id"] && kind == "calls" &&
+        edge["line"] == 41) {
+      found_second_hop = true;
+    }
+  }
+  CHECK(caller_edges == 2);
+  CHECK(found_reference);
+  CHECK(found_second_hop);
+
+  auto three_hops = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "a.target", .context = 3});
+  REQUIRE(three_hops["results"]["nodes"].size() == 5);
+  const auto *third_node =
+      find_node(three_hops["results"]["nodes"], "a.third_hop");
+  REQUIRE(third_node != nullptr);
+  CHECK((*third_node)["depth"] == 3);
+
+  auto default_depth =
+      q.exec_query(QueryRequest{.op = "find_dependents", .symbol = "a.target"});
+  REQUIRE(default_depth["results"]["nodes"].size() == 5);
+
+  auto one_hop = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "a.target", .context = 1});
+  REQUIRE(one_hop["results"]["nodes"].size() == 3);
+  CHECK(find_node(one_hop["results"]["nodes"], "a.second_hop") == nullptr);
+
+  auto negatives = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "a.target", .context = -1});
+  CHECK(negatives["status"] == false);
+  CHECK(negatives["error"] == "context must be non-negative");
+
+  auto file_deps = q.exec_query(
+      QueryRequest{.op = "find_dependents", .symbol = "a.py", .context = 2});
+  REQUIRE(file_deps["results"]["nodes"].size() == 3);
+  const auto *file_a_node = find_node(file_deps["results"]["nodes"], "a.py");
+  const auto *file_b_node = find_node(file_deps["results"]["nodes"], "b.py");
+  const auto *file_c_node = find_node(file_deps["results"]["nodes"], "c.py");
+  REQUIRE(file_a_node != nullptr);
+  REQUIRE(file_b_node != nullptr);
+  REQUIRE(file_c_node != nullptr);
+  CHECK((*file_a_node)["depth"] == 0);
+  CHECK((*file_b_node)["depth"] == 1);
+  CHECK((*file_c_node)["depth"] == 2);
+  REQUIRE(file_deps["results"]["edges"].size() == 2);
+  bool found_b_imports_a = false;
+  bool found_c_imports_b = false;
+  for (const auto &edge : file_deps["results"]["edges"]) {
+    if (edge["src"] == (*file_b_node)["id"] &&
+        edge["dst"] == (*file_a_node)["id"] && edge["kind"] == "imports")
+      found_b_imports_a = true;
+    if (edge["src"] == (*file_c_node)["id"] &&
+        edge["dst"] == (*file_b_node)["id"] && edge["kind"] == "imports")
+      found_c_imports_b = true;
+  }
+  CHECK(found_b_imports_a);
+  CHECK(found_c_imports_b);
+
+  auto base_deps = q.exec_query(
+      QueryRequest{.op = "find_dependents", .symbol = "a.Base", .context = 1});
+  REQUIRE(base_deps["results"]["nodes"].size() == 2);
+  REQUIRE(base_deps["results"]["edges"].size() == 1);
+  CHECK(base_deps["results"]["edges"][0]["kind"] == "inherits");
+
+  auto unknown = q.exec_query(
+      QueryRequest{.op = "find_dependents", .symbol = "nope", .context = 2});
+  CHECK(unknown["status"] == true);
+  CHECK(unknown["results"]["nodes"].empty());
+  CHECK(unknown["results"]["edges"].empty());
 }

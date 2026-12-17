@@ -175,6 +175,19 @@ qdcg query call_graph pkg.module.function -c 3
 
 The default depth is `3` when `--context 0` is used. A positive context value sets the traversal depth. Returns `nodes` and `edges`; nodes expose both `name` and `qualified_name`, and edges include the exact call-site `line` and `column`.
 
+## `find_dependents`
+
+Traverse incoming dependency edges (`Calls`, `References`, `Inherits`, `Imports`) to find symbols, files, or modules affected by a change.
+
+```bash
+qdcg query find_dependents pkg.module.function -c 2
+qdcg query find_dependents pkg/module.py -c 2
+```
+
+The target may be a symbol, file path, or Python module name. `context` is the maximum traversal depth: `0` defaults to `3`, positive values set the depth, and negative values return an error.
+
+Returns `nodes` and `edges`. Nodes include `id`, file, definition line, name, qualified name, kind, visibility, modifiers, decorators, and `depth` (`0` for the target, increasing outward). Edges preserve the original dependency direction (`src` is the dependent, `dst` is the dependency) with edge `kind`, `line`, and `column`. Structural `Contains`/`Defines` edges and direct self-edges are excluded; cycles are handled with a visited set. Only resolved internal dependency edges are represented.
+
 ## `file_context`
 
 List extracted non-file nodes in an exact file path, sorted by start line.
