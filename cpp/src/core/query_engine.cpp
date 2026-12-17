@@ -6,6 +6,7 @@
 #include "core/queries/find_callees.hpp"
 #include "core/queries/find_callers.hpp"
 #include "core/queries/find_def.hpp"
+#include "core/queries/find_enclosing_symbol.hpp"
 #include "core/queries/find_importers.hpp"
 #include "core/queries/find_imports.hpp"
 #include "core/queries/find_overloads.hpp"
@@ -44,6 +45,12 @@ constexpr QueryEntry kQueries[] = {
         "find_symbols",
         "Search symbols by name regex.",
         &queries::find_symbols,
+    },
+    {
+        "find_enclosing_symbol",
+        "Find the innermost class, function, or method containing a "
+        "file:line location.",
+        &queries::find_enclosing_symbol,
     },
     {
         "find_refs",

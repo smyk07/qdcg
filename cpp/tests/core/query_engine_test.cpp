@@ -715,6 +715,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
 
   CHECK(queries.contains("find_def: "));
   CHECK(queries.contains("find_symbols: "));
+  CHECK(queries.contains("find_enclosing_symbol: "));
   CHECK(queries.contains("find_refs: "));
   CHECK(queries.contains("find_callers: "));
   CHECK(queries.contains("find_callees: "));
@@ -1450,4 +1451,110 @@ TEST_CASE("find_symbols: regex matches symbol names") {
       q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "["});
   CHECK(invalid["status"] == false);
   CHECK(invalid["error"].get<std::string>().starts_with("invalid regex: "));
+}
+
+TEST_CASE("find_enclosing_symbol: returns the innermost containing symbol") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "x", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid,
+              .start_line = 1,
+              .end_line = 50});
+  g.add_node({.kind = NodeKind::Class,
+              .name = "Outer",
+              .qualified_name = "a.Outer",
+              .file_id = fid,
+              .start_line = 1,
+              .end_line = 40});
+  g.add_node({.kind = NodeKind::Class,
+              .name = "Inner",
+              .qualified_name = "a.Outer.Inner",
+              .file_id = fid,
+              .start_line = 10,
+              .end_line = 25});
+  g.add_node({.kind = NodeKind::Method,
+              .name = "parse",
+              .qualified_name = "a.Outer.Inner.parse",
+              .file_id = fid,
+              .start_line = 12,
+              .end_line = 20,
+              .default_snippet = "    def parse(self):\n",
+              .visibility = Visibility::Public,
+              .modifiers = {.is_async = true}});
+  g.add_node({.kind = NodeKind::Parameter,
+              .name = "self",
+              .qualified_name = "a.Outer.Inner.parse.self",
+              .file_id = fid,
+              .start_line = 12,
+              .end_line = 12});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "helper",
+              .qualified_name = "a.helper",
+              .file_id = fid,
+              .start_line = 30,
+              .end_line = 35});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto in_method = q.exec_query(QueryRequest{
+      .op = "find_enclosing_symbol", .symbol = "a.py:14", .context = 0});
+  CHECK(in_method["status"] == true);
+  REQUIRE(in_method["results"]["nodes"].size() == 1);
+  const auto &method = in_method["results"]["nodes"][0];
+  CHECK(method["file"] == "a.py");
+  CHECK(method["start_line"] == 12);
+  CHECK(method["end_line"] == 20);
+  CHECK(method["name"] == "parse");
+  CHECK(method["qualified_name"] == "a.Outer.Inner.parse");
+  CHECK(method["kind"] == "method");
+  CHECK(method["visibility"] == "public");
+  CHECK(method["modifiers"][0] == "async");
+  CHECK(method["snippet"] == "    def parse(self):\n");
+
+  auto no_snippet = q.exec_query(QueryRequest{
+      .op = "find_enclosing_symbol", .symbol = "a.py:14", .context = -1});
+  REQUIRE(no_snippet["results"]["nodes"].size() == 1);
+  CHECK_FALSE(no_snippet["results"]["nodes"][0].contains("snippet"));
+
+  auto in_inner = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "a.py:11"});
+  REQUIRE(in_inner["results"]["nodes"].size() == 1);
+  CHECK(in_inner["results"]["nodes"][0]["qualified_name"] == "a.Outer.Inner");
+
+  auto in_helper = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "a.py:32"});
+  REQUIRE(in_helper["results"]["nodes"].size() == 1);
+  CHECK(in_helper["results"]["nodes"][0]["qualified_name"] == "a.helper");
+
+  auto in_outer = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "a.py:39"});
+  REQUIRE(in_outer["results"]["nodes"].size() == 1);
+  CHECK(in_outer["results"]["nodes"][0]["qualified_name"] == "a.Outer");
+
+  auto normalized = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "./a.py:14"});
+  REQUIRE(normalized["results"]["nodes"].size() == 1);
+  CHECK(normalized["results"]["nodes"][0]["qualified_name"] ==
+        "a.Outer.Inner.parse");
+
+  auto outside = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "a.py:50"});
+  CHECK(outside["status"] == true);
+  CHECK(outside["results"]["nodes"].empty());
+
+  auto unknown_file = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "nope.py:3"});
+  CHECK(unknown_file["status"] == true);
+  CHECK(unknown_file["results"]["nodes"].empty());
+
+  for (const char *bad : {"a.py", "a.py:x", "a.py:0", ":12"}) {
+    auto invalid = q.exec_query(
+        QueryRequest{.op = "find_enclosing_symbol", .symbol = bad});
+    CHECK(invalid["status"] == false);
+    CHECK(invalid["error"] == "expected <path>:<line>");
+  }
 }

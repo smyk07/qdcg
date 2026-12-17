@@ -196,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     query_parser.add_argument(
         "symbol",
         type=str,
-        help="symbol name, qualified name, or file path, depending on the operation",
+        help="symbol name, qualified name, file path, or path:line, depending on the operation",
     )
 
     query_parser.add_argument(

@@ -157,6 +157,16 @@ qdcg query file_context path/to/file.py
 
 Returns `nodes` with start line, end line, name, qualified name, and kind.
 
+## `find_enclosing_symbol`
+
+Find the innermost class, function, or method containing a file line.
+
+```bash
+qdcg query find_enclosing_symbol path/to/file.py:42 -c 2
+```
+
+The symbol argument must use the form `<path>:<line>`. Paths are normalized before matching against indexed files. Returns `nodes` containing zero or one node with file, start line, end line, name, qualified name, kind, visibility, modifiers, and an optional snippet controlled by `--context`. Variables, parameters, and file nodes are ignored. Invalid locations return an error response.
+
 ## `symbol_context`
 
 Return a compact context bundle for a symbol.

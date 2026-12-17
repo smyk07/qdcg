@@ -42,7 +42,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--worker-bin PATH]
 Arguments:
 
 - `qop`: query operation. Run `qdcg --list-queries` to see all operations.
-- `symbol`: symbol name, qualified name, or file path, depending on the operation.
+- `symbol`: symbol name, qualified name, file path, or `path:line`, depending on the operation.
 - `-c`, `--context`: snippet context lines for snippet-bearing queries:
   - `-1` disables snippets
   - `0` returns only the matching line
