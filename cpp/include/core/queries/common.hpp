@@ -16,8 +16,17 @@ nlohmann::json to_json(NodeKind kind);
 
 nlohmann::json to_json(EdgeKind kind);
 
+nlohmann::json to_json(Visibility visibility);
+
+nlohmann::json to_json(const NodeModifiers &modifiers);
+
+nlohmann::ordered_json to_json(const std::vector<Decorator> &decorators);
+
 std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
                                               std::string_view symbol);
+
+std::vector<NodeId> resolve_file_candidates(const Graph &graph,
+                                            std::string_view symbol);
 
 std::optional<std::string> get_snippet(const std::string &file_path,
                                        std::uint64_t start_line,
@@ -26,6 +35,9 @@ std::optional<std::string> get_snippet(const std::string &file_path,
 
 std::optional<std::string> get_snippet(const std::string &file_path,
                                        const Node &node, std::int64_t context);
+
+std::optional<std::string> get_snippet(const std::string &file_path,
+                                       const Edge &edge, std::int64_t context);
 
 nlohmann::ordered_json make_success_response(std::string_view op,
                                              nlohmann::ordered_json results);

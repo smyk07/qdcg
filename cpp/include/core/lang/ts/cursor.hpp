@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/graph.hpp"
+
 #include <tree_sitter/api.h>
 
 #include <cstdint>
@@ -52,5 +54,7 @@ std::string_view node_text(TSNode node, std::string_view source);
 
 std::uint64_t node_start_line(TSNode node);
 std::uint64_t node_end_line(TSNode node);
+
+EdgeLocation edge_location(TSNode node);
 
 } // namespace qdcg::core::lang::ts

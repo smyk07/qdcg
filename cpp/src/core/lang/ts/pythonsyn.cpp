@@ -123,10 +123,142 @@ Node make_node_with_prefix(TSNode span_node, TSNode name_node, NodeKind kind,
   };
 }
 
+std::string decorator_name(TSNode decorator, std::string_view source) {
+  std::string_view text = node_text(decorator, source);
+
+  if (text.starts_with('@'))
+    text.remove_prefix(1);
+
+  if (const auto paren = text.find('('); paren != std::string_view::npos)
+    text = text.substr(0, paren);
+
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+    text.remove_prefix(1);
+
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' ||
+                           text.back() == '\r' || text.back() == '\n'))
+    text.remove_suffix(1);
+
+  return std::string(text);
+}
+
+bool decorator_matches(std::string_view name, std::string_view expected) {
+  if (name == expected)
+    return true;
+
+  if (name.size() <= expected.size())
+    return false;
+
+  return name.ends_with(expected) &&
+         name[name.size() - expected.size() - 1] == '.';
+}
+
+NodeModifiers extract_modifiers(TSNode n, std::string_view source) {
+  NodeModifiers modifiers;
+
+  if (std::string_view(ts_node_type(n)) == "function_definition") {
+    const std::uint32_t count = ts_node_child_count(n);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      if (std::string_view(ts_node_type(ts_node_child(n, i))) == "async") {
+        modifiers.is_async = true;
+        break;
+      }
+    }
+  }
+
+  const TSNode parent = ts_node_parent(n);
+
+  if (!ts_node_is_null(parent) &&
+      std::string_view(ts_node_type(parent)) == "decorated_definition") {
+    const std::uint32_t count = ts_node_child_count(parent);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const TSNode child = ts_node_child(parent, i);
+
+      if (std::string_view(ts_node_type(child)) != "decorator")
+        continue;
+
+      const std::string name = decorator_name(child, source);
+
+      if (decorator_matches(name, "staticmethod"))
+        modifiers.is_static = true;
+      else if (decorator_matches(name, "abstractmethod") ||
+               decorator_matches(name, "abstractproperty"))
+        modifiers.is_abstract = true;
+      else if (decorator_matches(name, "override"))
+        modifiers.is_override = true;
+      else if (decorator_matches(name, "overload"))
+        modifiers.is_overload = true;
+    }
+  }
+
+  return modifiers;
+}
+
+std::vector<Decorator> extract_decorators(TSNode n, std::string_view source) {
+  std::vector<Decorator> decorators;
+
+  const TSNode parent = ts_node_parent(n);
+
+  if (ts_node_is_null(parent) ||
+      std::string_view(ts_node_type(parent)) != "decorated_definition")
+    return decorators;
+
+  const std::uint32_t count = ts_node_child_count(parent);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode child = ts_node_child(parent, i);
+
+    if (std::string_view(ts_node_type(child)) != "decorator")
+      continue;
+
+    Decorator decorator{
+        .name = decorator_name(child, source),
+        .args = {},
+        .line = node_start_line(child),
+    };
+
+    TSNode expression{};
+    const std::uint32_t child_count = ts_node_child_count(child);
+
+    for (std::uint32_t j = 0; j < child_count; ++j) {
+      const TSNode candidate = ts_node_child(child, j);
+
+      if (ts_node_is_named(candidate)) {
+        expression = candidate;
+        break;
+      }
+    }
+
+    if (!ts_node_is_null(expression) &&
+        std::string_view(ts_node_type(expression)) == "call") {
+      const TSNode arguments = child_by_field(expression, "arguments");
+
+      if (!ts_node_is_null(arguments)) {
+        std::string_view args_text = node_text(arguments, source);
+
+        if (args_text.size() >= 2 && args_text.front() == '(' &&
+            args_text.back() == ')')
+          args_text = args_text.substr(1, args_text.size() - 2);
+
+        decorator.args = std::string(args_text);
+      }
+    }
+
+    decorators.push_back(std::move(decorator));
+  }
+
+  return decorators;
+}
+
 Node make_node(TSNode span_node, TSNode name_node, NodeKind kind,
                std::string_view source, std::string_view module) {
-  return make_node_with_prefix(span_node, name_node, kind, source,
-                               scope_prefix(span_node, source, module));
+  Node node = make_node_with_prefix(span_node, name_node, kind, source,
+                                    scope_prefix(span_node, source, module));
+  node.modifiers = extract_modifiers(span_node, source);
+  node.decorators = extract_decorators(span_node, source);
+  return node;
 }
 
 struct Declarations {
@@ -378,11 +510,14 @@ void append_call_ref(
   if (target.empty())
     return;
 
+  const EdgeLocation location = edge_location(call);
   res.unresolved_refs.push_back({
       .src_local = nearest_local_definition(call, local_defs),
       .target = std::move(target),
       .kind = EdgeKind::Calls,
-      .line = node_start_line(call),
+      .location = location,
+      .default_snippet =
+          get_default_snippet(source, location.line, location.line),
   });
 }
 
@@ -409,11 +544,14 @@ void append_inherit_refs(TSNode class_node, NodeId class_local,
     if (target.empty())
       continue;
 
+    const EdgeLocation location = edge_location(child);
     res.unresolved_refs.push_back({
         .src_local = class_local,
         .target = std::move(target),
         .kind = EdgeKind::Inherits,
-        .line = node_start_line(child),
+        .location = location,
+        .default_snippet =
+            get_default_snippet(source, location.line, location.line),
     });
   }
 }
@@ -457,6 +595,7 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
         alias_node = child_by_field(child, "alias");
       }
 
+      const EdgeLocation location = edge_location(n);
       res.imports.push_back({
           .src_local = src_local,
           .module = std::string(node_text(name_node, source)),
@@ -465,7 +604,9 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
                                  : std::string{},
           .level = 0,
           .is_from = false,
-          .line = node_start_line(n),
+          .location = location,
+          .default_snippet =
+              get_default_snippet(source, location.line, location.line),
       });
     }
 
@@ -494,6 +635,7 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
         alias_node = child_by_field(child, "alias");
       }
 
+      const EdgeLocation location = edge_location(n);
       res.imports.push_back({
           .src_local = src_local,
           .module = module,
@@ -502,9 +644,12 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
                                  : std::string{},
           .level = level,
           .is_from = true,
-          .line = node_start_line(n),
+          .location = location,
+          .default_snippet =
+              get_default_snippet(source, location.line, location.line),
       });
     } else if (ts_node_type(child) == std::string_view("wildcard_import")) {
+      const EdgeLocation location = edge_location(n);
       res.imports.push_back({
           .src_local = src_local,
           .module = module,
@@ -512,7 +657,9 @@ void append_import_facts(TSNode n, std::string_view source, NodeId src_local,
           .alias = {},
           .level = level,
           .is_from = true,
-          .line = node_start_line(n),
+          .location = location,
+          .default_snippet =
+              get_default_snippet(source, location.line, location.line),
       });
     }
   }
@@ -677,11 +824,14 @@ void append_reference_refs(
                       target.find('[') != std::string::npos))
       return true;
 
+    const EdgeLocation location = edge_location(n);
     res.unresolved_refs.push_back({
         .src_local = nearest_local_definition(n, local_defs),
         .target = std::move(target),
         .kind = EdgeKind::References,
-        .line = node_start_line(n),
+        .location = location,
+        .default_snippet =
+            get_default_snippet(source, location.line, location.line),
     });
 
     return true;

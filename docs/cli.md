@@ -42,11 +42,13 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--worker-bin PATH]
 Arguments:
 
 - `qop`: query operation. Run `qdcg --list-queries` to see all operations.
-- `symbol`: symbol name, qualified name, or file path, depending on the operation.
+- `symbol`: symbol name, qualified name, file path, or `path:line`, depending on the operation. For `find_most_called`, use `""`, `"*"`, or `"."` for all files, or a file path, module name, or directory path to scope results.
 - `-c`, `--context`: snippet context lines for snippet-bearing queries:
   - `-1` disables snippets
   - `0` returns only the matching line
   - positive values add surrounding lines
+
+  For `call_graph`, `context` sets traversal depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
 
 See [Query reference](queries.md) for every operation.
 

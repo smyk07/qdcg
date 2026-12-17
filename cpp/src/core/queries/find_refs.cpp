@@ -62,6 +62,7 @@ nlohmann::ordered_json find_refs(const Graph &graph,
   struct SrcRef {
     std::uint64_t line;
     EdgeKind kind;
+    EdgeId edge_id;
   };
 
   std::unordered_map<FileId, std::vector<SrcRef>> refs_by_file;
@@ -80,8 +81,10 @@ nlohmann::ordered_json find_refs(const Graph &graph,
         continue;
 
       refs_by_file[src->file_id].push_back(SrcRef{
-          .line = src->start_line,
+          .line =
+              edge.location.line != 0 ? edge.location.line : src->start_line,
           .kind = edge.kind,
+          .edge_id = eid,
       });
     }
   }
@@ -102,10 +105,16 @@ nlohmann::ordered_json find_refs(const Graph &graph,
     out_refs.reserve(refs.size());
 
     for (const auto &ref : refs) {
+      const Edge &edge = graph.edges[ref.edge_id];
+      auto snippet =
+          edge.location.line != 0
+              ? get_snippet(file->path, edge, query.context)
+              : get_snippet(file->path, ref.line, ref.line, query.context);
+
       out_refs.push_back(Reference{
           .line = ref.line,
           .kind = ref.kind,
-          .snippet = get_snippet(file->path, ref.line, ref.line, query.context),
+          .snippet = std::move(snippet),
       });
     }
 

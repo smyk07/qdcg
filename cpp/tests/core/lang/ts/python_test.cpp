@@ -501,7 +501,7 @@ TEST_CASE("PythonTSExtractor: local edges and unresolved refs") {
     return std::ranges::any_of(
         res.unresolved_refs, [&](const lang::ts::RawRef &r) {
           return r.src_local == src && r.target == target && r.kind == kind &&
-                 r.line == line;
+                 r.location.line == line;
         });
   };
 
@@ -658,6 +658,15 @@ TEST_CASE("PythonTSExtractor: import facts") {
   REQUIRE(syn.imports.size() == 7);
 
   CHECK(syn.imports[0].module == "a");
+  CHECK(syn.imports[0].location.line == 1);
+  CHECK(syn.imports[0].location.column == 0);
+
+#ifdef _WIN32
+  CHECK(syn.imports[0].default_snippet == "import a\r\n");
+#else
+  CHECK(syn.imports[0].default_snippet == "import a\n");
+#endif // _WIN32
+
   CHECK(syn.imports[0].name.empty());
   CHECK(syn.imports[0].alias.empty());
   CHECK_FALSE(syn.imports[0].is_from);
@@ -667,6 +676,15 @@ TEST_CASE("PythonTSExtractor: import facts") {
   CHECK_FALSE(syn.imports[1].is_from);
 
   CHECK(syn.imports[2].module == "pkg");
+  CHECK(syn.imports[2].location.line == 3);
+  CHECK(syn.imports[1].location.line == 2);
+
+#ifdef _WIN32
+  CHECK(syn.imports[2].default_snippet == "from pkg import C, func as f\r\n");
+#else
+  CHECK(syn.imports[2].default_snippet == "from pkg import C, func as f\n");
+#endif // _WIN32
+
   CHECK(syn.imports[2].name == "C");
   CHECK(syn.imports[2].is_from);
 
@@ -776,4 +794,220 @@ TEST_CASE("PythonTSExtractor: extract_sema resolves imports and references") {
                  EdgeKind::References));
 
   CHECK(app_node != kInvalidNodeId);
+}
+
+TEST_CASE("PythonTSExtractor: sema preserves multiple call locations") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-call-locations";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "def target():\n"
+         "    pass\n"
+         "\n"
+         "def caller():\n"
+         "    target()\n"
+         "    target()\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+  Graph graph;
+  std::vector<NodeId> local_to_global;
+  add_syn_to_graph(graph, repo, file, syn, local_to_global);
+  graph.build_indexes();
+
+  auto sema = ex.extract_sema(graph, file, syn);
+
+  std::filesystem::remove_all(repo);
+
+  NodeId caller_local = kInvalidNodeId;
+  for (NodeId i = 0; i < syn.nodes.size(); ++i) {
+    if (syn.nodes[i].qualified_name == "test.caller")
+      caller_local = i;
+  }
+  REQUIRE(caller_local != kInvalidNodeId);
+  REQUIRE(graph.find_exact("test.target").size() == 1);
+  const NodeId target = graph.find_exact("test.target").front();
+
+  std::vector<lang::ts::SemaEdge> calls;
+  for (const auto &edge : sema.edges) {
+    if (edge.src_local == caller_local && edge.dst == target &&
+        edge.kind == EdgeKind::Calls)
+      calls.push_back(edge);
+  }
+
+  REQUIRE(calls.size() == 2);
+  CHECK(calls[0].location.line == 5);
+  CHECK(calls[0].location.column == 4);
+
+#ifdef _WIN32
+  CHECK(calls[0].default_snippet == "    target()\r\n");
+#else
+  CHECK(calls[0].default_snippet == "    target()\n");
+#endif // _WIN32
+
+  CHECK(calls[1].location.line == 6);
+  CHECK(calls[1].location.column == 4);
+
+#ifdef _WIN32
+  CHECK(calls[1].default_snippet == "    target()\r\n");
+#else
+  CHECK(calls[1].default_snippet == "    target()\n");
+#endif // _WIN32
+}
+
+TEST_CASE("PythonTSExtractor: extracts declaration modifiers") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-modifiers";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "import abc\n"
+         "import typing\n"
+         "\n"
+         "class Child:\n"
+         "    @staticmethod\n"
+         "    def static_method():\n"
+         "        pass\n"
+         "\n"
+         "    @abc.abstractmethod\n"
+         "    def abstract_method(self):\n"
+         "        pass\n"
+         "\n"
+         "    @typing.override\n"
+         "    def overridden(self):\n"
+         "        pass\n"
+         "\n"
+         "    async def coro(self):\n"
+         "        pass\n"
+         "\n"
+         "@typing.overload\n"
+         "def parse(value):\n"
+         "    ...\n"
+         "\n"
+         "@typing.overload\n"
+         "def parse(value, strict):\n"
+         "    ...\n"
+         "\n"
+         "def parse(value, strict=False):\n"
+         "    return value\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+  std::filesystem::remove_all(repo);
+
+  auto find_node = [&](std::string_view qualified_name) -> const Node * {
+    for (const Node &node : syn.nodes) {
+      if (node.qualified_name == qualified_name)
+        return &node;
+    }
+    return nullptr;
+  };
+
+  const Node *static_method = find_node("test.Child.static_method");
+  REQUIRE(static_method != nullptr);
+  CHECK(static_method->modifiers.is_static);
+  CHECK_FALSE(static_method->modifiers.is_abstract);
+
+  const Node *abstract_method = find_node("test.Child.abstract_method");
+  REQUIRE(abstract_method != nullptr);
+  CHECK(abstract_method->modifiers.is_abstract);
+
+  const Node *overridden = find_node("test.Child.overridden");
+  REQUIRE(overridden != nullptr);
+  CHECK(overridden->modifiers.is_override);
+
+  const Node *coro = find_node("test.Child.coro");
+  REQUIRE(coro != nullptr);
+  CHECK(coro->modifiers.is_async);
+
+  CHECK(static_method->visibility == Visibility::Unknown);
+  CHECK(abstract_method->visibility == Visibility::Unknown);
+
+  int overload_count = 0;
+  int implementation_count = 0;
+  for (const Node &node : syn.nodes) {
+    if (node.qualified_name != "test.parse")
+      continue;
+
+    if (node.modifiers.is_overload)
+      ++overload_count;
+    else
+      ++implementation_count;
+  }
+
+  CHECK(overload_count == 2);
+  CHECK(implementation_count == 1);
+}
+
+TEST_CASE("PythonTSExtractor: extracts generic decorator metadata") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-decorators";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "@app.get(\"/\")\n"
+         "@auth.require(\"admin\", role=\"editor\")\n"
+         "def handler():\n"
+         "    pass\n"
+         "\n"
+         "@dataclass(frozen=True)\n"
+         "class Model:\n"
+         "    @app.route(\"/value\")\n"
+         "    @staticmethod\n"
+         "    def value(self):\n"
+         "        return 1\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+  std::filesystem::remove_all(repo);
+
+  auto find_node = [&](std::string_view qualified_name) -> const Node * {
+    for (const Node &node : syn.nodes) {
+      if (node.qualified_name == qualified_name)
+        return &node;
+    }
+    return nullptr;
+  };
+
+  const Node *handler = find_node("test.handler");
+  REQUIRE(handler != nullptr);
+  REQUIRE(handler->decorators.size() == 2);
+  CHECK(handler->decorators[0].name == "app.get");
+  CHECK(handler->decorators[0].args == "\"/\"");
+  CHECK(handler->decorators[0].line == 1);
+  CHECK(handler->decorators[1].name == "auth.require");
+  CHECK(handler->decorators[1].args == "\"admin\", role=\"editor\"");
+  CHECK(handler->decorators[1].line == 2);
+
+  const Node *model = find_node("test.Model");
+  REQUIRE(model != nullptr);
+  REQUIRE(model->decorators.size() == 1);
+  CHECK(model->decorators[0].name == "dataclass");
+  CHECK(model->decorators[0].args == "frozen=True");
+  CHECK(model->decorators[0].line == 6);
+
+  const Node *value = find_node("test.Model.value");
+  REQUIRE(value != nullptr);
+  REQUIRE(value->decorators.size() == 2);
+  CHECK(value->decorators[0].name == "app.route");
+  CHECK(value->decorators[0].args == "\"/value\"");
+  CHECK(value->decorators[0].line == 8);
+  CHECK(value->decorators[1].name == "staticmethod");
+  CHECK(value->decorators[1].args.empty());
+  CHECK(value->decorators[1].line == 9);
+  CHECK(value->modifiers.is_static);
+
+  const Node *self = find_node("test.Model.value.self");
+  REQUIRE(self != nullptr);
+  CHECK(self->decorators.empty());
 }

@@ -18,6 +18,9 @@ struct FileContextNode {
   std::string name;
   std::string qualified_name;
   NodeKind kind;
+  Visibility visibility;
+  NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
 };
 
 struct FileContextResult {
@@ -36,6 +39,9 @@ nlohmann::ordered_json to_json(const FileContextResult &result) {
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
+        {"visibility", qdcg::core::queries::to_json(node.visibility)},
+        {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     });
   }
 
@@ -82,6 +88,9 @@ nlohmann::ordered_json file_context(const Graph &graph,
         .name = node.name,
         .qualified_name = node.qualified_name,
         .kind = node.kind,
+        .visibility = node.visibility,
+        .modifiers = node.modifiers,
+        .decorators = node.decorators,
     });
   }
 

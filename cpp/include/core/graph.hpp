@@ -44,6 +44,29 @@ enum class Lang : std::uint8_t {
   JavaScript = 2,
 };
 
+enum class Visibility : std::uint8_t {
+  Unknown = 0,
+  Public = 1,
+  Protected = 2,
+  Private = 3,
+  PackagePrivate = 4,
+  Internal = 5,
+};
+
+struct NodeModifiers {
+  bool is_static = false;
+  bool is_async = false;
+  bool is_abstract = false;
+  bool is_override = false;
+  bool is_overload = false;
+};
+
+struct Decorator {
+  std::string name;
+  std::string args;
+  std::uint64_t line = 0;
+};
+
 struct FileRecord {
   FileId id = kInvalidNodeId;
   std::string path;
@@ -60,12 +83,22 @@ struct Node {
   std::uint64_t start_line = 0;
   std::uint64_t end_line = 0;
   std::string default_snippet = "";
+  Visibility visibility = Visibility::Unknown;
+  NodeModifiers modifiers{};
+  std::vector<Decorator> decorators{};
+};
+
+struct EdgeLocation {
+  std::uint64_t line = 0;
+  std::uint64_t column = 0;
 };
 
 struct Edge {
   NodeId src = kInvalidNodeId;
   NodeId dst = kInvalidNodeId;
   EdgeKind kind = EdgeKind::Unspecified;
+  EdgeLocation location{};
+  std::string default_snippet = "";
 };
 
 struct Graph {

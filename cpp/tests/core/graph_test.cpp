@@ -156,3 +156,48 @@ TEST_CASE("Graph: add_file assigns sequential ids from files, not nodes") {
   CHECK(g.file(f0)->path == "x.py");
   CHECK(g.file(f1)->path == "y.py");
 }
+
+TEST_CASE("Graph: build_indexes keeps distinct edge locations") {
+  Graph g;
+
+  const NodeId a = g.add_node(
+      {.kind = NodeKind::Function, .name = "a", .qualified_name = "mod.a"});
+  const NodeId b = g.add_node(
+      {.kind = NodeKind::Function, .name = "b", .qualified_name = "mod.b"});
+
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 3, .column = 4}});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 3, .column = 12}});
+  g.add_edge({.src = a,
+              .dst = b,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 3, .column = 4}});
+
+  g.build_indexes();
+
+  REQUIRE(g.edge_count() == 2);
+  CHECK(g.out_edges(a).size() == 2);
+  CHECK(g.edges[0].location.line == 3);
+  CHECK(g.edges[0].location.column == 4);
+  CHECK(g.edges[1].location.line == 3);
+  CHECK(g.edges[1].location.column == 12);
+}
+
+TEST_CASE("Graph: nodes default to unknown visibility and no modifiers") {
+  Graph g;
+  const NodeId a = g.add_node(
+      {.kind = NodeKind::Function, .name = "a", .qualified_name = "mod.a"});
+
+  CHECK(g.nodes[a].visibility == Visibility::Unknown);
+  CHECK_FALSE(g.nodes[a].modifiers.is_static);
+  CHECK_FALSE(g.nodes[a].modifiers.is_async);
+  CHECK_FALSE(g.nodes[a].modifiers.is_abstract);
+  CHECK_FALSE(g.nodes[a].modifiers.is_override);
+  CHECK_FALSE(g.nodes[a].modifiers.is_overload);
+  CHECK(g.nodes[a].decorators.empty());
+}

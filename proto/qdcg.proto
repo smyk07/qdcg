@@ -29,6 +29,29 @@ enum Lang {
   LANG_JAVASCRIPT = 2;
 }
 
+enum Visibility {
+  VISIBILITY_UNSPECIFIED = 0;
+  VISIBILITY_PUBLIC = 1;
+  VISIBILITY_PROTECTED = 2;
+  VISIBILITY_PRIVATE = 3;
+  VISIBILITY_PACKAGE_PRIVATE = 4;
+  VISIBILITY_INTERNAL = 5;
+}
+
+message NodeModifiers {
+  bool is_static = 1;
+  bool is_async = 2;
+  bool is_abstract = 3;
+  bool is_override = 4;
+  bool is_overload = 5;
+}
+
+message Decorator {
+  string name = 1;
+  string args = 2;
+  uint64 line = 3;
+}
+
 message File {
   uint64 id = 1;
   string path = 2;
@@ -45,12 +68,22 @@ message Node {
   uint64 start_line = 6;
   uint64 end_line = 7;
   string default_snippet = 8;
+  Visibility visibility = 9;
+  NodeModifiers modifiers = 10;
+  repeated Decorator decorators = 11;
+}
+
+message EdgeLocation {
+  uint64 line = 1;
+  uint64 column = 2;
 }
 
 message Edge {
   uint64 src = 1;
   uint64 dst = 2;
   EdgeKind kind = 3;
+  EdgeLocation location = 4;
+  string default_snippet = 5;
 }
 
 message Graph {

@@ -21,12 +21,16 @@ struct CGNode {
   std::string name;
   std::string qualified_name;
   NodeKind kind;
+  Visibility visibility;
+  NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
 };
 
 struct CGEdge {
   std::uint64_t src;
   std::uint64_t dst;
   EdgeKind kind;
+  EdgeLocation location;
 };
 
 struct CallGraphResult {
@@ -48,6 +52,9 @@ nlohmann::ordered_json to_json(const CallGraphResult &result) {
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
+        {"visibility", qdcg::core::queries::to_json(node.visibility)},
+        {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     });
   }
 
@@ -56,6 +63,8 @@ nlohmann::ordered_json to_json(const CallGraphResult &result) {
         {"src", edge.src},
         {"dst", edge.dst},
         {"kind", qdcg::core::queries::to_json(edge.kind)},
+        {"line", edge.location.line},
+        {"column", edge.location.column},
     });
   }
 
@@ -96,6 +105,9 @@ nlohmann::ordered_json call_graph(const Graph &graph,
         .name = node->name,
         .qualified_name = node->qualified_name,
         .kind = node->kind,
+        .visibility = node->visibility,
+        .modifiers = node->modifiers,
+        .decorators = node->decorators,
     });
 
     queue.emplace_back(seed, 0);
@@ -134,6 +146,9 @@ nlohmann::ordered_json call_graph(const Graph &graph,
             .name = callee->name,
             .qualified_name = callee->qualified_name,
             .kind = callee->kind,
+            .visibility = callee->visibility,
+            .modifiers = callee->modifiers,
+            .decorators = callee->decorators,
         });
 
         it = json_id.find(edge.dst);
@@ -143,6 +158,7 @@ nlohmann::ordered_json call_graph(const Graph &graph,
           .src = json_id.at(current),
           .dst = it->second,
           .kind = edge.kind,
+          .location = edge.location,
       });
 
       if (visited.insert(edge.dst).second)

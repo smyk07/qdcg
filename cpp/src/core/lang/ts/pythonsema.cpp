@@ -132,7 +132,13 @@ struct SemanticResolver {
   std::unordered_set<std::string_view> class_names;
   std::unordered_map<std::string_view, NodeKind> local_kinds;
   std::unordered_map<std::string, ImportTable> imports_by_scope;
-  std::vector<std::string> imported_modules;
+  struct ImportedModule {
+    std::string module;
+    EdgeLocation location;
+    std::string default_snippet;
+  };
+
+  std::vector<ImportedModule> imported_modules;
 
   SemanticResolver(const Graph &graph, const SynResult &synres, FileId file_id,
                    std::string module, bool is_package,
@@ -253,13 +259,15 @@ struct SemanticResolver {
         }
 
         if (!resolved->empty())
-          imported_modules.push_back(*resolved);
+          imported_modules.push_back(
+              {*resolved, import.location, import.default_snippet});
 
         if (!import.name.empty() && import.name != "*") {
           const std::string submodule = qualify(*resolved, import.name);
 
           if (module_files.contains(submodule))
-            imported_modules.push_back(submodule);
+            imported_modules.push_back(
+                {submodule, import.location, import.default_snippet});
         }
       } else {
         const std::string local =
@@ -273,7 +281,8 @@ struct SemanticResolver {
           table.aliases.insert_or_assign(local, target);
 
         if (!import.module.empty())
-          imported_modules.push_back(import.module);
+          imported_modules.push_back(
+              {import.module, import.location, import.default_snippet});
       }
     }
   }
@@ -493,12 +502,14 @@ struct SemanticResolver {
   SemaResult resolve() const {
     SemaResult result;
 
-    for (const std::string &imported : imported_modules) {
-      if (auto id = module_file(imported)) {
+    for (const ImportedModule &imported : imported_modules) {
+      if (auto id = module_file(imported.module)) {
         result.edges.push_back({
             .src_local = kInvalidNodeId,
             .dst = *id,
             .kind = EdgeKind::Imports,
+            .location = imported.location,
+            .default_snippet = imported.default_snippet,
         });
       }
     }
@@ -528,6 +539,8 @@ struct SemanticResolver {
             .src_local = ref.src_local,
             .dst = *target,
             .kind = ref.kind,
+            .location = ref.location,
+            .default_snippet = ref.default_snippet,
         });
       } else {
         result.unresolved_refs.push_back(ref);

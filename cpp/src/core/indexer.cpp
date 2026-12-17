@@ -251,7 +251,11 @@ Graph build_graph_from_repo(const std::filesystem::path &repo,
         if (src >= g.nodes.size() || e.dst >= g.nodes.size())
           continue;
 
-        g.add_edge({.src = src, .dst = e.dst, .kind = e.kind});
+        g.add_edge({.src = src,
+                    .dst = e.dst,
+                    .kind = e.kind,
+                    .location = e.location,
+                    .default_snippet = e.default_snippet});
       }
     } catch (const std::exception &e) {
       warnings.push_back({
@@ -918,7 +922,11 @@ IndexUpdate build_incremental(const IndexOptions &opts) {
         if (src >= new_graph.nodes.size() || edge.dst >= new_graph.nodes.size())
           continue;
 
-        new_graph.add_edge({.src = src, .dst = edge.dst, .kind = edge.kind});
+        new_graph.add_edge({.src = src,
+                            .dst = edge.dst,
+                            .kind = edge.kind,
+                            .location = edge.location,
+                            .default_snippet = edge.default_snippet});
       }
     } catch (const std::exception &e) {
       warnings.push_back({.path = scan.records[i].path, .message = e.what()});
@@ -949,6 +957,8 @@ IndexUpdate build_incremental(const IndexOptions &opts) {
             .src = src->second,
             .dst = dst->second,
             .kind = edge.kind,
+            .location = edge.location,
+            .default_snippet = edge.default_snippet,
         });
       }
     }
