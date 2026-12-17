@@ -41,6 +41,17 @@ qdcg query find_symbols 'pkg\\.module\\.Handler.*'
 
 Returns all matching non-file symbol nodes as `nodes`, including file, definition line, name, qualified name, kind, visibility, and modifiers. Matching is performed against the symbol name only, using case-sensitive ECMAScript regex syntax. Results are sorted by file, line, and qualified name. Invalid regexes return an error response.
 
+## `find_decorated`
+
+Find non-file symbols with a decorator whose name matches a regular expression.
+
+```bash
+qdcg query find_decorated '^app\.(get|post)$'
+qdcg query find_decorated '^(pytest\.fixture|staticmethod)$'
+```
+
+Matching is case-sensitive ECMAScript regex against decorator names without `@`. Returns `nodes` sorted by file, line, and qualified name, including file, definition line, name, qualified name, kind, visibility, modifiers, and all decorators in declaration order. Invalid regexes return an error response.
+
 ## `find_most_called`
 
 Rank symbols by incoming `Calls` edges.

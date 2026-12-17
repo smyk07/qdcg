@@ -715,6 +715,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
 
   CHECK(queries.contains("find_def: "));
   CHECK(queries.contains("find_symbols: "));
+  CHECK(queries.contains("find_decorated: "));
   CHECK(queries.contains("find_enclosing_symbol: "));
   CHECK(queries.contains("find_most_called: "));
   CHECK(queries.contains("find_refs: "));
@@ -2186,4 +2187,99 @@ TEST_CASE("queries: expose decorator metadata on node results") {
   REQUIRE(symbol_context["results"]["callers"].size() == 1);
   check_decorator(symbol_context["results"]["callers"][0], "app.get",
                   "\"/caller\"", 50);
+}
+
+TEST_CASE("find_decorated: matches decorator names with regex") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid,
+              .start_line = 1,
+              .end_line = 50});
+
+  g.add_node({.kind = NodeKind::Function,
+              .name = "route_get",
+              .qualified_name = "a.route_get",
+              .file_id = fid,
+              .start_line = 3,
+              .visibility = Visibility::Public,
+              .modifiers = {.is_async = true},
+              .decorators = {{.name = "app.get", .args = "\"/\"", .line = 1}}});
+  g.add_node(
+      {.kind = NodeKind::Function,
+       .name = "route_post",
+       .qualified_name = "a.route_post",
+       .file_id = fid,
+       .start_line = 8,
+       .decorators = {{.name = "app.post", .args = "\"/items\"", .line = 7}}});
+  g.add_node({.kind = NodeKind::Class,
+              .name = "Model",
+              .qualified_name = "a.Model",
+              .file_id = fid,
+              .start_line = 15,
+              .decorators = {
+                  {.name = "dataclass", .args = "frozen=True", .line = 14}}});
+  g.add_node(
+      {.kind = NodeKind::Method,
+       .name = "value",
+       .qualified_name = "a.Model.value",
+       .file_id = fid,
+       .start_line = 20,
+       .modifiers = {.is_static = true},
+       .decorators = {{.name = "app.route", .args = "\"/value\"", .line = 18},
+                      {.name = "staticmethod", .args = "", .line = 19}}});
+  g.add_node({.kind = NodeKind::Function,
+              .name = "plain",
+              .qualified_name = "a.plain",
+              .file_id = fid,
+              .start_line = 30});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto routes = q.exec_query(
+      QueryRequest{.op = "find_decorated", .symbol = "^app\\.(get|post)$"});
+  CHECK(routes["status"] == true);
+  REQUIRE(routes["results"]["nodes"].size() == 2);
+  CHECK(routes["results"]["nodes"][0]["qualified_name"] == "a.route_get");
+  CHECK(routes["results"]["nodes"][0]["file"] == "a.py");
+  CHECK(routes["results"]["nodes"][0]["line"] == 3);
+  CHECK(routes["results"]["nodes"][0]["visibility"] == "public");
+  CHECK(routes["results"]["nodes"][0]["modifiers"][0] == "async");
+  CHECK(routes["results"]["nodes"][0]["decorators"].size() == 1);
+  CHECK(routes["results"]["nodes"][0]["decorators"][0]["name"] == "app.get");
+  CHECK(routes["results"]["nodes"][0]["decorators"][0]["args"] == "\"/\"");
+  CHECK(routes["results"]["nodes"][0]["decorators"][0]["line"] == 1);
+  CHECK(routes["results"]["nodes"][1]["qualified_name"] == "a.route_post");
+
+  auto utilities = q.exec_query(QueryRequest{
+      .op = "find_decorated", .symbol = "^(dataclass|staticmethod)$"});
+  REQUIRE(utilities["results"]["nodes"].size() == 2);
+  CHECK(utilities["results"]["nodes"][0]["qualified_name"] == "a.Model");
+  CHECK(utilities["results"]["nodes"][0]["decorators"][0]["args"] ==
+        "frozen=True");
+  CHECK(utilities["results"]["nodes"][1]["qualified_name"] == "a.Model.value");
+  REQUIRE(utilities["results"]["nodes"][1]["decorators"].size() == 2);
+  CHECK(utilities["results"]["nodes"][1]["decorators"][0]["name"] ==
+        "app.route");
+  CHECK(utilities["results"]["nodes"][1]["decorators"][1]["name"] ==
+        "staticmethod");
+  CHECK(utilities["results"]["nodes"][1]["modifiers"][0] == "static");
+
+  auto app_decorated =
+      q.exec_query(QueryRequest{.op = "find_decorated", .symbol = "^app\\."});
+  REQUIRE(app_decorated["results"]["nodes"].size() == 3);
+
+  auto no_match =
+      q.exec_query(QueryRequest{.op = "find_decorated", .symbol = "^nope$"});
+  CHECK(no_match["status"] == true);
+  CHECK(no_match["results"]["nodes"].empty());
+
+  auto invalid =
+      q.exec_query(QueryRequest{.op = "find_decorated", .symbol = "["});
+  CHECK(invalid["status"] == false);
+  CHECK(invalid["error"].get<std::string>().starts_with("invalid regex: "));
 }

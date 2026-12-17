@@ -6,6 +6,7 @@
 #include "core/queries/file_summary.hpp"
 #include "core/queries/find_callees.hpp"
 #include "core/queries/find_callers.hpp"
+#include "core/queries/find_decorated.hpp"
 #include "core/queries/find_def.hpp"
 #include "core/queries/find_enclosing_symbol.hpp"
 #include "core/queries/find_importers.hpp"
@@ -47,6 +48,11 @@ constexpr QueryEntry kQueries[] = {
         "find_symbols",
         "Search symbols by name regex.",
         &queries::find_symbols,
+    },
+    {
+        "find_decorated",
+        "Find symbols with a decorator name matching a regex.",
+        &queries::find_decorated,
     },
     {
         "find_enclosing_symbol",
