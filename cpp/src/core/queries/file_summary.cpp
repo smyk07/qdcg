@@ -22,6 +22,7 @@ struct SummarySymbol {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
 };
 
 struct SummaryImport {
@@ -58,6 +59,7 @@ nlohmann::ordered_json to_json(const FileSummaryResult &result) {
         {"kind", qdcg::core::queries::to_json(symbol.kind)},
         {"visibility", qdcg::core::queries::to_json(symbol.visibility)},
         {"modifiers", qdcg::core::queries::to_json(symbol.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(symbol.decorators)},
     });
   }
 
@@ -191,6 +193,7 @@ nlohmann::ordered_json file_summary(const Graph &graph,
         .kind = node->kind,
         .visibility = node->visibility,
         .modifiers = node->modifiers,
+        .decorators = node->decorators,
     });
   }
 

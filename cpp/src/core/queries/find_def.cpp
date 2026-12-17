@@ -20,6 +20,7 @@ struct Definition {
   std::string qualified_name;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
   std::optional<std::string> snippet;
 };
 
@@ -39,6 +40,7 @@ nlohmann::ordered_json to_json(const FindDefResult &result) {
         {"qualified_name", definition.qualified_name},
         {"visibility", qdcg::core::queries::to_json(definition.visibility)},
         {"modifiers", qdcg::core::queries::to_json(definition.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(definition.decorators)},
     };
 
     if (definition.snippet.has_value())
@@ -74,6 +76,7 @@ nlohmann::ordered_json find_def(const Graph &graph, const QueryRequest &query) {
         .qualified_name = node->qualified_name,
         .visibility = node->visibility,
         .modifiers = node->modifiers,
+        .decorators = node->decorators,
         .snippet = get_snippet(file->path, *node, query.context),
     });
   }

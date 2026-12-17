@@ -20,6 +20,8 @@ nlohmann::json to_json(Visibility visibility);
 
 nlohmann::json to_json(const NodeModifiers &modifiers);
 
+nlohmann::ordered_json to_json(const std::vector<Decorator> &decorators);
+
 std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
                                               std::string_view symbol);
 

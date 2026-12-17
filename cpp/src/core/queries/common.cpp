@@ -86,6 +86,20 @@ nlohmann::json to_json(const NodeModifiers &modifiers) {
   return out;
 }
 
+nlohmann::ordered_json to_json(const std::vector<Decorator> &decorators) {
+  nlohmann::ordered_json out = nlohmann::ordered_json::array();
+
+  for (const auto &decorator : decorators) {
+    out.push_back({
+        {"name", decorator.name},
+        {"args", decorator.args},
+        {"line", decorator.line},
+    });
+  }
+
+  return out;
+}
+
 std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
                                               std::string_view symbol) {
   std::vector<NodeId> candidates;

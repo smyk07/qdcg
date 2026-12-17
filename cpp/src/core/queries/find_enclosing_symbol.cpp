@@ -129,6 +129,7 @@ nlohmann::ordered_json find_enclosing_symbol(const Graph &graph,
         {"kind", to_json(best->kind)},
         {"visibility", to_json(best->visibility)},
         {"modifiers", to_json(best->modifiers)},
+        {"decorators", qdcg::core::queries::to_json(best->decorators)},
     };
 
     if (auto snippet = get_snippet(file->path, *best, query.context);

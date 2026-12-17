@@ -23,6 +23,7 @@ struct CGNode {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
 };
 
 struct CGEdge {
@@ -53,6 +54,7 @@ nlohmann::ordered_json to_json(const CallGraphResult &result) {
         {"kind", qdcg::core::queries::to_json(node.kind)},
         {"visibility", qdcg::core::queries::to_json(node.visibility)},
         {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     });
   }
 
@@ -105,6 +107,7 @@ nlohmann::ordered_json call_graph(const Graph &graph,
         .kind = node->kind,
         .visibility = node->visibility,
         .modifiers = node->modifiers,
+        .decorators = node->decorators,
     });
 
     queue.emplace_back(seed, 0);
@@ -145,6 +148,7 @@ nlohmann::ordered_json call_graph(const Graph &graph,
             .kind = callee->kind,
             .visibility = callee->visibility,
             .modifiers = callee->modifiers,
+            .decorators = callee->decorators,
         });
 
         it = json_id.find(edge.dst);

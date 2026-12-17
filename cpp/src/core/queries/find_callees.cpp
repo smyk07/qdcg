@@ -20,6 +20,7 @@ struct CallNode {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
   std::vector<EdgeLocation> call_sites;
 };
 
@@ -41,6 +42,7 @@ nlohmann::ordered_json to_json(const FindCalleesResult &result) {
         {"kind", qdcg::core::queries::to_json(node.kind)},
         {"visibility", qdcg::core::queries::to_json(node.visibility)},
         {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     };
 
     if (!node.call_sites.empty()) {
@@ -94,6 +96,7 @@ nlohmann::ordered_json find_callees(const Graph &graph,
             .kind = callee->kind,
             .visibility = callee->visibility,
             .modifiers = callee->modifiers,
+            .decorators = callee->decorators,
             .call_sites = {},
         });
       }

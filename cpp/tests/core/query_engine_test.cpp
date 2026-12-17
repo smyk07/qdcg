@@ -1965,3 +1965,225 @@ TEST_CASE("file_summary: lists imports and top-level symbols only") {
   CHECK(unknown["results"]["imports"].empty());
   CHECK(unknown["results"]["symbols"].empty());
 }
+
+TEST_CASE("queries: expose decorator metadata on node results") {
+  Graph g;
+  auto fid =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto file_a = g.add_node({.kind = NodeKind::File,
+                            .name = "a.py",
+                            .qualified_name = "a.py",
+                            .file_id = fid,
+                            .start_line = 1,
+                            .end_line = 100});
+
+  auto base =
+      g.add_node({.kind = NodeKind::Class,
+                  .name = "Base",
+                  .qualified_name = "a.Base",
+                  .file_id = fid,
+                  .start_line = 1,
+                  .end_line = 10,
+                  .decorators = {{.name = "base_dec", .args = "", .line = 1}}});
+  auto base_method = g.add_node(
+      {.kind = NodeKind::Method,
+       .name = "m",
+       .qualified_name = "a.Base.m",
+       .file_id = fid,
+       .start_line = 3,
+       .end_line = 5,
+       .visibility = Visibility::Protected,
+       .decorators = {{.name = "abstractmethod", .args = "", .line = 2}}});
+  auto child = g.add_node(
+      {.kind = NodeKind::Class,
+       .name = "Child",
+       .qualified_name = "a.Child",
+       .file_id = fid,
+       .start_line = 20,
+       .end_line = 35,
+       .decorators = {{.name = "child_dec", .args = "", .line = 20}}});
+  auto child_method = g.add_node(
+      {.kind = NodeKind::Method,
+       .name = "m",
+       .qualified_name = "a.Child.m",
+       .file_id = fid,
+       .start_line = 22,
+       .end_line = 24,
+       .modifiers = {.is_override = true},
+       .decorators = {{.name = "override", .args = "", .line = 21}}});
+  auto target = g.add_node(
+      {.kind = NodeKind::Function,
+       .name = "target",
+       .qualified_name = "a.target",
+       .file_id = fid,
+       .start_line = 40,
+       .end_line = 42,
+       .decorators = {
+           {.name = "app.post", .args = "\"/target\"", .line = 40}}});
+  auto caller = g.add_node(
+      {.kind = NodeKind::Function,
+       .name = "caller",
+       .qualified_name = "a.caller",
+       .file_id = fid,
+       .start_line = 50,
+       .end_line = 52,
+       .decorators = {{.name = "app.get", .args = "\"/caller\"", .line = 50}}});
+  auto parse_overload = g.add_node(
+      {.kind = NodeKind::Function,
+       .name = "parse",
+       .qualified_name = "a.parse",
+       .file_id = fid,
+       .start_line = 60,
+       .end_line = 60,
+       .modifiers = {.is_overload = true},
+       .decorators = {{.name = "typing.overload", .args = "", .line = 59}}});
+  auto parse_impl =
+      g.add_node({.kind = NodeKind::Function,
+                  .name = "parse",
+                  .qualified_name = "a.parse",
+                  .file_id = fid,
+                  .start_line = 64,
+                  .end_line = 66,
+                  .decorators = {{.name = "custom", .args = "", .line = 63}}});
+  auto plain = g.add_node({.kind = NodeKind::Function,
+                           .name = "plain",
+                           .qualified_name = "a.plain",
+                           .file_id = fid,
+                           .start_line = 70,
+                           .end_line = 72});
+
+  for (NodeId id : {base, base_method, child, child_method, target, caller,
+                    parse_overload, parse_impl, plain}) {
+    g.add_edge({.src = file_a, .dst = id, .kind = EdgeKind::Contains});
+  }
+  g.add_edge({.src = base, .dst = base_method, .kind = EdgeKind::Contains});
+  g.add_edge({.src = child, .dst = child_method, .kind = EdgeKind::Contains});
+  g.add_edge({.src = child, .dst = base, .kind = EdgeKind::Inherits});
+  g.add_edge({.src = caller,
+              .dst = target,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 51, .column = 4}});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto check_decorator = [](const nlohmann::ordered_json &item,
+                            const std::string &name, const std::string &args,
+                            std::uint64_t line) {
+    REQUIRE(item.contains("decorators"));
+    REQUIRE(item["decorators"].is_array());
+    REQUIRE(item["decorators"].size() == 1);
+    CHECK(item["decorators"][0]["name"] == name);
+    CHECK(item["decorators"][0]["args"] == args);
+    CHECK(item["decorators"][0]["line"] == line);
+  };
+
+  auto find_node =
+      [](const nlohmann::ordered_json &nodes,
+         std::string_view qualified_name) -> const nlohmann::ordered_json * {
+    for (const auto &node : nodes) {
+      if (node["qualified_name"] == qualified_name)
+        return &node;
+    }
+    return nullptr;
+  };
+
+  auto def = q.exec_query(QueryRequest{.op = "find_def", .symbol = "a.target"});
+  REQUIRE(def["results"].size() == 1);
+  check_decorator(def["results"][0], "app.post", "\"/target\"", 40);
+
+  auto plain_def =
+      q.exec_query(QueryRequest{.op = "find_def", .symbol = "a.plain"});
+  REQUIRE(plain_def["results"].size() == 1);
+  CHECK(plain_def["results"][0]["decorators"].is_array());
+  CHECK(plain_def["results"][0]["decorators"].empty());
+
+  auto symbols =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^caller$"});
+  REQUIRE(symbols["results"]["nodes"].size() == 1);
+  check_decorator(symbols["results"]["nodes"][0], "app.get", "\"/caller\"", 50);
+
+  auto enclosing = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "a.py:41"});
+  REQUIRE(enclosing["results"]["nodes"].size() == 1);
+  check_decorator(enclosing["results"]["nodes"][0], "app.post", "\"/target\"",
+                  40);
+
+  auto context =
+      q.exec_query(QueryRequest{.op = "file_context", .symbol = "a.py"});
+  const auto *context_target =
+      find_node(context["results"]["nodes"], "a.target");
+  REQUIRE(context_target != nullptr);
+  check_decorator(*context_target, "app.post", "\"/target\"", 40);
+
+  auto summary =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "a.py"});
+  const auto *summary_target =
+      find_node(summary["results"]["symbols"], "a.target");
+  REQUIRE(summary_target != nullptr);
+  check_decorator(*summary_target, "app.post", "\"/target\"", 40);
+
+  auto most_called =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = "*"});
+  const auto *most_called_target =
+      find_node(most_called["results"]["nodes"], "a.target");
+  REQUIRE(most_called_target != nullptr);
+  check_decorator(*most_called_target, "app.post", "\"/target\"", 40);
+
+  auto callers =
+      q.exec_query(QueryRequest{.op = "find_callers", .symbol = "a.target"});
+  REQUIRE(callers["results"]["nodes"].size() == 1);
+  check_decorator(callers["results"]["nodes"][0], "app.get", "\"/caller\"", 50);
+
+  auto callees =
+      q.exec_query(QueryRequest{.op = "find_callees", .symbol = "a.caller"});
+  REQUIRE(callees["results"]["nodes"].size() == 1);
+  check_decorator(callees["results"]["nodes"][0], "app.post", "\"/target\"",
+                  40);
+
+  auto graph =
+      q.exec_query(QueryRequest{.op = "call_graph", .symbol = "a.caller"});
+  const auto *graph_target = find_node(graph["results"]["nodes"], "a.target");
+  REQUIRE(graph_target != nullptr);
+  check_decorator(*graph_target, "app.post", "\"/target\"", 40);
+
+  auto supers = q.exec_query(
+      QueryRequest{.op = "find_superclasses", .symbol = "a.Child"});
+  REQUIRE(supers["results"]["nodes"].size() == 1);
+  check_decorator(supers["results"]["nodes"][0], "base_dec", "", 1);
+
+  auto subs =
+      q.exec_query(QueryRequest{.op = "find_subclasses", .symbol = "a.Base"});
+  REQUIRE(subs["results"]["nodes"].size() == 1);
+  check_decorator(subs["results"]["nodes"][0], "child_dec", "", 20);
+
+  auto overrides =
+      q.exec_query(QueryRequest{.op = "find_overrides", .symbol = "a.Child.m"});
+  REQUIRE(overrides["results"]["nodes"].size() == 1);
+  check_decorator(overrides["results"]["nodes"][0], "abstractmethod", "", 2);
+
+  auto overloads =
+      q.exec_query(QueryRequest{.op = "find_overloads", .symbol = "a.parse"});
+  REQUIRE(overloads["results"]["nodes"].size() == 2);
+  const nlohmann::ordered_json *overload_node = nullptr;
+  const nlohmann::ordered_json *implementation_node = nullptr;
+  for (const auto &node : overloads["results"]["nodes"]) {
+    if (node["line"] == 60)
+      overload_node = &node;
+    if (node["line"] == 64)
+      implementation_node = &node;
+  }
+  REQUIRE(overload_node != nullptr);
+  REQUIRE(implementation_node != nullptr);
+  check_decorator(*overload_node, "typing.overload", "", 59);
+  check_decorator(*implementation_node, "custom", "", 63);
+
+  auto symbol_context =
+      q.exec_query(QueryRequest{.op = "symbol_context", .symbol = "a.target"});
+  REQUIRE(symbol_context["results"]["definitions"].size() == 1);
+  check_decorator(symbol_context["results"]["definitions"][0], "app.post",
+                  "\"/target\"", 40);
+  REQUIRE(symbol_context["results"]["callers"].size() == 1);
+  check_decorator(symbol_context["results"]["callers"][0], "app.get",
+                  "\"/caller\"", 50);
+}

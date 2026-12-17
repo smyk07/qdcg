@@ -18,6 +18,7 @@ Node-returning query results include:
 
 - `visibility`: `unknown`, `public`, `protected`, `private`, `package_private`, or `internal`
 - `modifiers`: an array of active modifiers such as `static`, `async`, `abstract`, `override`, or `overload`
+- `decorators`: an array of `{name, args, line}` objects in declaration order, such as `{"name": "app.get", "args": "\"/\"", "line": 12}`. Omitted by `find_imports` and `find_importers` (file nodes).
 
 ## `find_def`
 

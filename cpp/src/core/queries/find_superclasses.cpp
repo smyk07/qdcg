@@ -20,6 +20,7 @@ struct ClassNode {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
   std::vector<std::uint64_t> base_lines;
 };
 
@@ -41,6 +42,7 @@ nlohmann::ordered_json to_json(const FindSuperclassesResult &result) {
         {"kind", qdcg::core::queries::to_json(node.kind)},
         {"visibility", qdcg::core::queries::to_json(node.visibility)},
         {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     };
 
     if (!node.base_lines.empty())
@@ -87,6 +89,7 @@ nlohmann::ordered_json find_superclasses(const Graph &graph,
             .kind = base->kind,
             .visibility = base->visibility,
             .modifiers = base->modifiers,
+            .decorators = base->decorators,
             .base_lines = {},
         });
       }

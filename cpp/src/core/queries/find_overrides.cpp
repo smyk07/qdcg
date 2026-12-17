@@ -21,6 +21,7 @@ struct OverrideNode {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
 };
 
 struct FindOverridesResult {
@@ -41,6 +42,7 @@ nlohmann::ordered_json to_json(const FindOverridesResult &result) {
         {"kind", qdcg::core::queries::to_json(node.kind)},
         {"visibility", qdcg::core::queries::to_json(node.visibility)},
         {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     });
   }
 
@@ -102,6 +104,7 @@ void collect_methods(const Graph &graph, NodeId class_id,
         .kind = method->kind,
         .visibility = method->visibility,
         .modifiers = method->modifiers,
+        .decorators = method->decorators,
     });
   }
 }

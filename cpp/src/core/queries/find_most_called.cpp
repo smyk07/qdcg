@@ -30,6 +30,7 @@ struct CalledNode {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
   std::uint64_t call_count;
   std::uint64_t caller_count;
 };
@@ -52,6 +53,7 @@ nlohmann::ordered_json to_json(const FindMostCalledResult &result) {
         {"kind", qdcg::core::queries::to_json(node.kind)},
         {"visibility", qdcg::core::queries::to_json(node.visibility)},
         {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
         {"call_count", node.call_count},
         {"caller_count", node.caller_count},
     });
@@ -158,6 +160,7 @@ nlohmann::ordered_json find_most_called(const Graph &graph,
         .kind = node->kind,
         .visibility = node->visibility,
         .modifiers = node->modifiers,
+        .decorators = node->decorators,
         .call_count = entry.call_count,
         .caller_count = entry.callers.size(),
     });

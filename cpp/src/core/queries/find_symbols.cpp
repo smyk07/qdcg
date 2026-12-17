@@ -20,6 +20,7 @@ struct SymbolNode {
   NodeKind kind;
   Visibility visibility;
   NodeModifiers modifiers;
+  std::vector<Decorator> decorators;
 };
 
 struct FindSymbolsResult {
@@ -40,6 +41,7 @@ nlohmann::ordered_json to_json(const FindSymbolsResult &result) {
         {"kind", qdcg::core::queries::to_json(node.kind)},
         {"visibility", qdcg::core::queries::to_json(node.visibility)},
         {"modifiers", qdcg::core::queries::to_json(node.modifiers)},
+        {"decorators", qdcg::core::queries::to_json(node.decorators)},
     });
   }
 
@@ -78,6 +80,7 @@ nlohmann::ordered_json find_symbols(const Graph &graph,
         .kind = node.kind,
         .visibility = node.visibility,
         .modifiers = node.modifiers,
+        .decorators = node.decorators,
     });
   }
 
