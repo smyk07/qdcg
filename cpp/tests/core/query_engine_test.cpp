@@ -2084,7 +2084,7 @@ TEST_CASE("queries: expose decorator metadata on node results") {
       [](const nlohmann::ordered_json &nodes,
          std::string_view qualified_name) -> const nlohmann::ordered_json * {
     for (const auto &node : nodes) {
-      if (node["qualified_name"] == qualified_name)
+      if (node["qualified_name"].get<std::string>() == qualified_name)
         return &node;
     }
     return nullptr;
@@ -2408,7 +2408,7 @@ TEST_CASE("find_dependents: reverse traverses dependency edges") {
       [](const nlohmann::ordered_json &nodes,
          std::string_view qualified_name) -> const nlohmann::ordered_json * {
     for (const auto &node : nodes) {
-      if (node["qualified_name"] == qualified_name)
+      if (node["qualified_name"].get<std::string>() == qualified_name)
         return &node;
     }
     return nullptr;
