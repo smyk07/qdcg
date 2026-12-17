@@ -81,7 +81,7 @@ std::pair<const Graph, const QueryRequest> parse(int argc, char **argv) {
     std::exit(2);
   }
 
-  if (q.symbol.empty()) {
+  if (q.symbol.empty() && q.op != "find_most_called") {
     std::println(stderr, "please provide symbol");
     std::exit(2);
   }

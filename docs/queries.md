@@ -3,7 +3,7 @@
 Run queries with:
 
 ```bash
-qdcg query <qop> <symbol> [ATH] [-c CONTEXT]
+qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
 ```
 
 Use the following command to list all query operations from the CLI:
@@ -12,7 +12,7 @@ Use the following command to list all query operations from the CLI:
 qdcg --list-queries
 ```
 
-All query operations are read-only. `-c` / `--context` affects snippet-bearing queries and the traversal depth of `call_graph`; it is ignored by other operations.
+All query operations are read-only. `-c` / `--context` affects snippet-bearing queries, the traversal depth of `call_graph`, and the top-N limit of `find_most_called`; it is ignored by other operations.
 
 Node-returning query results include:
 
@@ -39,6 +39,22 @@ qdcg query find_symbols 'pkg\\.module\\.Handler.*'
 ```
 
 Returns all matching non-file symbol nodes as `nodes`, including file, definition line, name, qualified name, kind, visibility, and modifiers. Matching is performed against the symbol name only, using case-sensitive ECMAScript regex syntax. Results are sorted by file, line, and qualified name. Invalid regexes return an error response.
+
+## `find_most_called`
+
+Rank symbols by incoming `Calls` edges.
+
+```bash
+qdcg query find_most_called "" -c 10
+qdcg query find_most_called pkg.module -c 5
+qdcg query find_most_called ./src/requests -c 5
+```
+
+`symbol` scopes target definitions: `""`, `"*"`, or `"."` for all files; otherwise a file path, Python module name, or directory path (all indexed files beneath it). Unresolved scopes return `nodes: []`.
+
+`context` is top N: `0` defaults to `10`, positive sets the limit, and negative returns an error.
+
+Returns nodes sorted by call count with file, line, name, qualified name, kind, visibility, modifiers, `call_count` (incoming call sites), and `caller_count` (distinct callers). Direct self-recursion is ignored; mutual recursion counts normally. File targets and external/unresolved calls are excluded; counts are per node ID.
 
 ## `find_refs`
 

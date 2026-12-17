@@ -196,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     query_parser.add_argument(
         "symbol",
         type=str,
-        help="symbol name, qualified name, file path, or path:line, depending on the operation",
+        help="symbol name, qualified name, file path, path:line, or file/module/directory scope for find_most_called",
     )
 
     query_parser.add_argument(
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         "--context",
         type=int,
         default=0,
-        help="snippet lines: -1 disables, 0 matching line only, >0 adds context",
+        help="snippet lines (-1 disables, 0 matching line, >0 adds context), call_graph depth, or find_most_called top N",
     )
 
     add_worker_options(query_parser)

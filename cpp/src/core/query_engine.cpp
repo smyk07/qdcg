@@ -9,6 +9,7 @@
 #include "core/queries/find_enclosing_symbol.hpp"
 #include "core/queries/find_importers.hpp"
 #include "core/queries/find_imports.hpp"
+#include "core/queries/find_most_called.hpp"
 #include "core/queries/find_overloads.hpp"
 #include "core/queries/find_overrides.hpp"
 #include "core/queries/find_refs.hpp"
@@ -51,6 +52,12 @@ constexpr QueryEntry kQueries[] = {
         "Find the innermost class, function, or method containing a "
         "file:line location.",
         &queries::find_enclosing_symbol,
+    },
+    {
+        "find_most_called",
+        "Rank symbols by incoming calls, optionally scoped to a file or "
+        "module.",
+        &queries::find_most_called,
     },
     {
         "find_refs",

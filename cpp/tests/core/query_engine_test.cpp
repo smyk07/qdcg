@@ -716,6 +716,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_def: "));
   CHECK(queries.contains("find_symbols: "));
   CHECK(queries.contains("find_enclosing_symbol: "));
+  CHECK(queries.contains("find_most_called: "));
   CHECK(queries.contains("find_refs: "));
   CHECK(queries.contains("find_callers: "));
   CHECK(queries.contains("find_callees: "));
@@ -1557,4 +1558,242 @@ TEST_CASE("find_enclosing_symbol: returns the innermost containing symbol") {
     CHECK(invalid["status"] == false);
     CHECK(invalid["error"] == "expected <path>:<line>");
   }
+}
+
+TEST_CASE("find_most_called: ranks by call sites and distinct callers") {
+  Graph g;
+  auto fid_a =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto fid_b =
+      g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
+
+  g.add_node({.kind = NodeKind::File,
+              .name = "a.py",
+              .qualified_name = "a.py",
+              .file_id = fid_a,
+              .start_line = 1,
+              .end_line = 100});
+  g.add_node({.kind = NodeKind::File,
+              .name = "b.py",
+              .qualified_name = "b.py",
+              .file_id = fid_b,
+              .start_line = 1,
+              .end_line = 100});
+
+  auto callee_a = g.add_node({.kind = NodeKind::Function,
+                              .name = "callee_a",
+                              .qualified_name = "a.callee_a",
+                              .file_id = fid_a,
+                              .start_line = 10,
+                              .visibility = Visibility::Public,
+                              .modifiers = {.is_async = true}});
+  auto callee_b = g.add_node({.kind = NodeKind::Function,
+                              .name = "callee_b",
+                              .qualified_name = "a.callee_b",
+                              .file_id = fid_a,
+                              .start_line = 20});
+  auto caller1 = g.add_node({.kind = NodeKind::Function,
+                             .name = "caller1",
+                             .qualified_name = "a.caller1",
+                             .file_id = fid_a,
+                             .start_line = 30});
+  auto caller2 = g.add_node({.kind = NodeKind::Function,
+                             .name = "caller2",
+                             .qualified_name = "a.caller2",
+                             .file_id = fid_a,
+                             .start_line = 40});
+  auto recursive = g.add_node({.kind = NodeKind::Function,
+                               .name = "recursive",
+                               .qualified_name = "a.recursive",
+                               .file_id = fid_a,
+                               .start_line = 50});
+  auto other = g.add_node({.kind = NodeKind::Function,
+                           .name = "other",
+                           .qualified_name = "b.other",
+                           .file_id = fid_b,
+                           .start_line = 10});
+  auto caller_b = g.add_node({.kind = NodeKind::Function,
+                              .name = "caller_b",
+                              .qualified_name = "b.caller_b",
+                              .file_id = fid_b,
+                              .start_line = 20});
+
+  const auto add_call = [&](NodeId src, NodeId dst, std::uint64_t line) {
+    g.add_edge({.src = src,
+                .dst = dst,
+                .kind = EdgeKind::Calls,
+                .location = {.line = line, .column = 1}});
+  };
+
+  add_call(caller1, callee_a, 31);
+  add_call(caller1, callee_a, 32);
+  add_call(caller2, callee_a, 41);
+  add_call(caller1, callee_b, 33);
+  add_call(caller_b, callee_a, 23);
+  add_call(caller_b, other, 21);
+  add_call(caller_b, other, 22);
+  add_call(callee_b, callee_b, 21);
+  add_call(recursive, recursive, 51);
+
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto global =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = "*"});
+  CHECK(global["status"] == true);
+  REQUIRE(global["results"]["nodes"].size() == 3);
+  const auto &ranked = global["results"]["nodes"];
+  CHECK(ranked[0]["qualified_name"] == "a.callee_a");
+  CHECK(ranked[0]["call_count"] == 4);
+  CHECK(ranked[0]["caller_count"] == 3);
+  CHECK(ranked[0]["file"] == "a.py");
+  CHECK(ranked[0]["line"] == 10);
+  CHECK(ranked[0]["name"] == "callee_a");
+  CHECK(ranked[0]["kind"] == "function");
+  CHECK(ranked[0]["visibility"] == "public");
+  CHECK(ranked[0]["modifiers"][0] == "async");
+  CHECK(ranked[1]["qualified_name"] == "b.other");
+  CHECK(ranked[1]["call_count"] == 2);
+  CHECK(ranked[1]["caller_count"] == 1);
+  CHECK(ranked[2]["qualified_name"] == "a.callee_b");
+  CHECK(ranked[2]["call_count"] == 1);
+  CHECK(ranked[2]["caller_count"] == 1);
+
+  auto empty_scope =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = ""});
+  REQUIRE(empty_scope["results"]["nodes"].size() == 3);
+
+  auto top_two = q.exec_query(
+      QueryRequest{.op = "find_most_called", .symbol = "*", .context = 2});
+  REQUIRE(top_two["results"]["nodes"].size() == 2);
+  CHECK(top_two["results"]["nodes"][0]["qualified_name"] == "a.callee_a");
+  CHECK(top_two["results"]["nodes"][1]["qualified_name"] == "b.other");
+
+  auto file_scope =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = "a.py"});
+  REQUIRE(file_scope["results"]["nodes"].size() == 2);
+  CHECK(file_scope["results"]["nodes"][0]["qualified_name"] == "a.callee_a");
+  CHECK(file_scope["results"]["nodes"][1]["qualified_name"] == "a.callee_b");
+
+  auto normalized_scope =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = "./a.py"});
+  REQUIRE(normalized_scope["results"]["nodes"].size() == 2);
+
+  auto module_scope =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = "b"});
+  REQUIRE(module_scope["results"]["nodes"].size() == 1);
+  CHECK(module_scope["results"]["nodes"][0]["qualified_name"] == "b.other");
+
+  auto scoped_limit = q.exec_query(
+      QueryRequest{.op = "find_most_called", .symbol = "a.py", .context = 1});
+  REQUIRE(scoped_limit["results"]["nodes"].size() == 1);
+  CHECK(scoped_limit["results"]["nodes"][0]["qualified_name"] == "a.callee_a");
+
+  auto unknown_scope =
+      q.exec_query(QueryRequest{.op = "find_most_called", .symbol = "nope"});
+  CHECK(unknown_scope["status"] == true);
+  CHECK(unknown_scope["results"]["nodes"].empty());
+
+  auto negative = q.exec_query(
+      QueryRequest{.op = "find_most_called", .symbol = "*", .context = -1});
+  CHECK(negative["status"] == false);
+  CHECK(negative["error"] == "context must be non-negative");
+}
+
+TEST_CASE("find_most_called: directory scopes include all files beneath path") {
+  Graph g;
+  auto fid_init = g.add_file(
+      {.path = "pkg/__init__.py", .sha256 = "1", .language = Lang::Python});
+  auto fid_mod = g.add_file(
+      {.path = "pkg/mod.py", .sha256 = "2", .language = Lang::Python});
+  auto fid_deep = g.add_file(
+      {.path = "pkg/sub/deep.py", .sha256 = "3", .language = Lang::Python});
+  auto fid_other =
+      g.add_file({.path = "other.py", .sha256 = "4", .language = Lang::Python});
+
+  for (const auto &[name, fid] : std::vector<std::pair<std::string, FileId>>{
+           {"pkg/__init__.py", fid_init},
+           {"pkg/mod.py", fid_mod},
+           {"pkg/sub/deep.py", fid_deep},
+           {"other.py", fid_other}}) {
+    g.add_node({.kind = NodeKind::File,
+                .name = name,
+                .qualified_name = name,
+                .file_id = fid});
+  }
+
+  auto init_target = g.add_node({.kind = NodeKind::Function,
+                                 .name = "init_target",
+                                 .qualified_name = "pkg.init_target",
+                                 .file_id = fid_init,
+                                 .start_line = 1});
+  auto mod_target = g.add_node({.kind = NodeKind::Function,
+                                .name = "mod_target",
+                                .qualified_name = "pkg.mod.mod_target",
+                                .file_id = fid_mod,
+                                .start_line = 1});
+  auto deep_target = g.add_node({.kind = NodeKind::Function,
+                                 .name = "deep_target",
+                                 .qualified_name = "pkg.sub.deep.deep_target",
+                                 .file_id = fid_deep,
+                                 .start_line = 1});
+  auto other_target = g.add_node({.kind = NodeKind::Function,
+                                  .name = "other_target",
+                                  .qualified_name = "other.other_target",
+                                  .file_id = fid_other,
+                                  .start_line = 1});
+  auto caller = g.add_node({.kind = NodeKind::Function,
+                            .name = "caller",
+                            .qualified_name = "other.caller",
+                            .file_id = fid_other,
+                            .start_line = 10});
+
+  const auto add_call = [&](NodeId dst, std::uint64_t line) {
+    g.add_edge({.src = caller,
+                .dst = dst,
+                .kind = EdgeKind::Calls,
+                .location = {.line = line, .column = 1}});
+  };
+
+  add_call(init_target, 11);
+  add_call(mod_target, 12);
+  add_call(mod_target, 13);
+  add_call(deep_target, 14);
+  add_call(other_target, 15);
+
+  g.build_indexes();
+  QueryEngine q(g);
+
+  auto folder = q.exec_query(
+      QueryRequest{.op = "find_most_called", .symbol = "./pkg", .context = 10});
+  REQUIRE(folder["results"]["nodes"].size() == 3);
+  CHECK(folder["results"]["nodes"][0]["qualified_name"] ==
+        "pkg.mod.mod_target");
+  CHECK(folder["results"]["nodes"][0]["call_count"] == 2);
+  CHECK(folder["results"]["nodes"][1]["qualified_name"] == "pkg.init_target");
+  CHECK(folder["results"]["nodes"][2]["qualified_name"] ==
+        "pkg.sub.deep.deep_target");
+
+  auto nested = q.exec_query(QueryRequest{
+      .op = "find_most_called", .symbol = "pkg/sub", .context = 10});
+  REQUIRE(nested["results"]["nodes"].size() == 1);
+  CHECK(nested["results"]["nodes"][0]["qualified_name"] ==
+        "pkg.sub.deep.deep_target");
+
+  auto module = q.exec_query(QueryRequest{
+      .op = "find_most_called", .symbol = "pkg.mod", .context = 10});
+  REQUIRE(module["results"]["nodes"].size() == 1);
+  CHECK(module["results"]["nodes"][0]["qualified_name"] ==
+        "pkg.mod.mod_target");
+
+  auto exact_file = q.exec_query(QueryRequest{
+      .op = "find_most_called", .symbol = "pkg/mod.py", .context = 10});
+  REQUIRE(exact_file["results"]["nodes"].size() == 1);
+  CHECK(exact_file["results"]["nodes"][0]["qualified_name"] ==
+        "pkg.mod.mod_target");
+
+  auto root = q.exec_query(
+      QueryRequest{.op = "find_most_called", .symbol = ".", .context = 10});
+  REQUIRE(root["results"]["nodes"].size() == 4);
 }
