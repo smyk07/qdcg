@@ -13,16 +13,18 @@ Use `qdcg` for structural questions about a Python codebase: where a symbol is d
 - Run commands from the repository root or pass `--repo PATH`.
 - Workspace state is stored under `<repo>/.qdcg/`.
 
-Query immediately; `qdcg` starts a per-project worker and refreshes the graph automatically. Run `qdcg index --repo .` only when results look stale after significant edits. The worker also refreshes on queries, so explicit indexing is a fallback, not a required setup step.
+Queries use the snapshot loaded by the per-project worker. Run `qdcg index --repo .` before the first query if `<repo>/.qdcg/` has no snapshot, and again after source changes. Queries read the cached in-memory graph and do not rescan or rebuild it.
 
 ```bash
+qdcg index --repo .
 qdcg --list-queries
 ```
 
-If queries still behave stale after upgrading/reinstalling `qdcg`, restart the project worker:
+`qdcg index` updates the running worker's graph, so no worker restart is needed after reindexing. If queries behave stale after upgrading/reinstalling `qdcg`, restart the worker, then index again:
 
 ```bash
 qdcg shutdown --repo .
+qdcg index --repo .
 ```
 
 ## Command Shape
@@ -39,6 +41,162 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
   - `call_graph`, `find_dependents`: traversal depth (`0` uses default `3`).
   - `find_most_called`: top N (`0` uses default `10`).
   - Ignored by other queries.
+
+## Response Shapes
+
+`qdcg` prints a worker envelope; query payloads live under `results`:
+
+```json
+{
+  "format_version": 1,
+  "id": 1,
+  "status": true,
+  "results": {}
+}
+```
+
+Errors use `{"status": false, "error": "..."}`. The worker response does not include the query-level `op` field.
+
+### Array payloads
+
+`find_def` returns `results` as an array of definitions:
+
+```json
+{
+  "file": "pkg/mod.py",
+  "start_line": 10,
+  "end_line": 20,
+  "kind": "function",
+  "qualified_name": "pkg.mod.func",
+  "visibility": "unknown",
+  "modifiers": [],
+  "decorators": [{"name": "app.get", "args": "\"/\"", "line": 9}],
+  "snippet": "..."
+}
+```
+
+`snippet` is optional depending on `--context`.
+
+`find_refs` returns `results` as an array grouped by file:
+
+```json
+[
+  {
+    "file": "pkg/caller.py",
+    "references": [
+      {"line": 42, "kind": "calls", "snippet": "..."}
+    ]
+  }
+]
+```
+
+`references[].snippet` is optional. `find_refs` can include `kind: "contains"` entries.
+
+### Node-list payloads
+
+Most queries return `results.nodes`. Symbol nodes use `file`, `line`, `name`, `qualified_name`, `kind`, `visibility`, `modifiers`, and `decorators`. Query-specific fields and payloads:
+
+| Query | Payload / extra fields |
+| --- | --- |
+| `find_symbols`, `find_decorated` | `results.nodes`; `line` is start line only, no `end_line` |
+| `find_enclosing_symbol` | `results.nodes`; includes `file`, `start_line`, `end_line`, optional `snippet` |
+| `find_most_called` | `results.nodes`; adds `call_count`, `caller_count` |
+| `find_callers`, `find_callees` | `results.nodes`; adds optional `call_sites: [{line, column}]` |
+| `find_imports`, `find_importers` | `results.nodes`; `kind: "file"`, optional `import_lines`; no `decorators` |
+| `find_superclasses`, `find_subclasses` | `results.nodes`; adds optional `base_lines` |
+| `find_overloads` | `results.nodes`; adds `role` (`overload` or `implementation`) |
+| `find_overrides` | `results.nodes`; no extra fields |
+| `file_context` | `results.nodes`; `start_line`, `end_line`, `name`, `qualified_name`, `kind`, visibility/modifiers/decorators; no `file` field |
+
+Example `find_symbols` node:
+
+```json
+{
+  "file": "pkg/mod.py",
+  "line": 10,
+  "name": "func",
+  "qualified_name": "pkg.mod.func",
+  "kind": "function",
+  "visibility": "unknown",
+  "modifiers": [],
+  "decorators": []
+}
+```
+
+### Graph payloads
+
+`call_graph` and `find_dependents` return `results.nodes` and `results.edges`:
+
+```json
+{
+  "nodes": [
+    {
+      "id": 0,
+      "file": "pkg/mod.py",
+      "line": 10,
+      "name": "func",
+      "qualified_name": "pkg.mod.func",
+      "kind": "function",
+      "visibility": "unknown",
+      "modifiers": [],
+      "decorators": [],
+      "depth": 0
+    }
+  ],
+  "edges": [
+    {"src": 1, "dst": 0, "kind": "calls", "line": 42, "column": 8}
+  ]
+}
+```
+
+`find_dependents` includes `depth` on nodes; `call_graph` omits `depth`. Edge `src`/`dst` are node JSON IDs, not graph node IDs.
+
+### File summary payload
+
+`file_summary` returns `results` as an object:
+
+```json
+{
+  "file": "pkg/mod.py",
+  "name": "mod.py",
+  "line_count": 120,
+  "imports": [{"file": "pkg/other.py", "import_lines": [1]}],
+  "symbols": [
+    {
+      "start_line": 10,
+      "end_line": 20,
+      "name": "func",
+      "qualified_name": "pkg.mod.func",
+      "kind": "function",
+      "visibility": "unknown",
+      "modifiers": [],
+      "decorators": []
+    }
+  ]
+}
+```
+
+### Symbol context payload
+
+`symbol_context` returns `results` as an object with query-specific arrays:
+
+```json
+{
+  "symbol": "pkg.mod.func",
+  "definitions": [],
+  "references": [],
+  "callers": [],
+  "callees": [],
+  "imports": [],
+  "importers": [],
+  "superclasses": [],
+  "subclasses": [],
+  "overrides": [],
+  "overloads": []
+}
+```
+
+`definitions` uses the `find_def` shape; `callers`/`callees`/hierarchy/`overrides`/`overloads` use node-list shapes; `imports`/`importers` use file-node shapes; `references` uses the `find_refs` shape.
 
 ## Choose the Query
 
@@ -153,4 +311,5 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 - `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` is the dependent and `dst` is the dependency.
 - `find_imports` / `find_importers` only include resolved internal files.
 - Decorators are syntactic metadata, not proof of runtime behavior; aliases and dynamic expressions may not resolve semantically.
+- Queries reflect the last explicit `qdcg index`; run it again after editing source files.
 - If a result is empty for a symbol that clearly exists, try the full qualified name with `find_def` or inspect the file with `file_summary`/`file_context` before assuming absence.

@@ -30,7 +30,7 @@ Builds or refreshes the graph for a repository.
 qdcg index --repo /path/to/repo
 ```
 
-The repository root defaults to the current directory. Graph state is stored under `<repo>/.qdcg/`.
+The repository root defaults to the current directory. Graph state is stored under `<repo>/.qdcg/`. The command builds/refreshes the snapshot, commits it, and replaces the running worker's in-memory graph. Queries do not rebuild the graph, so rerun `qdcg index` after source changes.
 
 ## `qdcg query`
 
@@ -50,6 +50,8 @@ Arguments:
   - positive values add surrounding lines
 
   For `call_graph`, `context` sets traversal depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
+
+Queries read the graph currently loaded by the worker; they do not scan or reindex the repository. If no snapshot exists yet, run `qdcg index --repo PATH` first. The worker loads the latest snapshot during startup, and `qdcg index` updates the loaded graph immediately.
 
 See [Query reference](queries.md) for every operation.
 
@@ -71,7 +73,7 @@ qdcg status --repo /path/to/repo
 qdcg shutdown --repo /path/to/repo
 ```
 
-`qdcg` starts a worker automatically when needed. The worker is persistent per repository, may outlive a single CLI invocation, and exits after the configured idle timeout or on `shutdown`.
+`qdcg` starts a worker automatically when needed. The worker loads the latest snapshot at startup (or starts with an empty graph if none exists), is persistent per repository, may outlive a single CLI invocation, and exits after the configured idle timeout or on `shutdown`.
 
 ## Common options
 

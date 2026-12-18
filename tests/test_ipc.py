@@ -155,6 +155,61 @@ class IPCTest(unittest.TestCase):
         self.assertTrue(response["status"])
         self.assertNotEqual(self._endpoint(project)["pid"], old_pid)
 
+    def test_query_uses_cached_graph_until_explicit_index(self) -> None:
+        project = self.project("cached-index")
+        (project / "app.py").write_text("def first():\n    pass\n", encoding="utf-8")
+        client = self.client(project)
+
+        before = client.request(
+            "query", qop="find_def", symbol="app.first", context=0
+        )
+        self.assertTrue(before["status"])
+        self.assertEqual(before["results"], [])
+        self.assertFalse((project / ".qdcg" / "manifest.json").exists())
+
+        indexed = client.request("index")
+        self.assertTrue(indexed["status"])
+        self.assertEqual(indexed["results"]["index_status"], "built")
+
+        found = client.request(
+            "query", qop="find_def", symbol="app.first", context=-1
+        )
+        self.assertTrue(found["status"])
+        self.assertEqual(len(found["results"]), 1)
+        self.assertEqual(found["results"][0]["qualified_name"], "app.first")
+
+        (project / "app.py").write_text(
+            "def first():\n    pass\n\ndef second():\n    pass\n",
+            encoding="utf-8",
+        )
+
+        stale = client.request(
+            "query", qop="find_def", symbol="app.second", context=-1
+        )
+        self.assertTrue(stale["status"])
+        self.assertEqual(stale["results"], [])
+
+        reindexed = client.request("index")
+        self.assertTrue(reindexed["status"])
+
+        refreshed = client.request(
+            "query", qop="find_def", symbol="app.second", context=-1
+        )
+        self.assertTrue(refreshed["status"])
+        self.assertEqual(len(refreshed["results"]), 1)
+        self.assertEqual(refreshed["results"][0]["qualified_name"], "app.second")
+
+        self.assertTrue(client.request("shutdown")["status"])
+        self._wait_removed(project / ".qdcg" / "worker.json")
+
+        restarted = self.client(project)
+        loaded = restarted.request(
+            "query", qop="find_def", symbol="app.second", context=-1
+        )
+        self.assertTrue(loaded["status"])
+        self.assertEqual(len(loaded["results"]), 1)
+        self.assertEqual(loaded["results"][0]["qualified_name"], "app.second")
+
     def test_idle_timeout_removes_endpoint(self) -> None:
         project = self.project("idle")
         client = self.client(project, idle_timeout=1)

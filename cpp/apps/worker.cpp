@@ -1,7 +1,9 @@
 #include "core/graph.hpp"
 #include "core/indexer.hpp"
 #include "core/ipc.hpp"
+#include "core/manifest.hpp"
 #include "core/query_engine.hpp"
+#include "core/snapshot.hpp"
 #include "core/utils.hpp"
 
 #include <nlohmann/json.hpp>
@@ -74,70 +76,30 @@ private:
   std::filesystem::path repo_root;
   std::unique_ptr<qdcg::core::Graph> graph;
 
-  std::unique_ptr<qdcg::core::Graph> get_latest_graph() {
-    auto opts = qdcg::core::IndexOptions{
-        repo_root, repo_root / ".qdcg",
-        qdcg::core::utils::current_git_head(repo_root)};
+  std::unique_ptr<qdcg::core::Graph> empty_graph() {
+    auto empty = std::make_unique<qdcg::core::Graph>();
+    empty->build_indexes();
+    return empty;
+  }
 
-    auto idx_update = qdcg::core::build_incremental(opts);
+  std::unique_ptr<qdcg::core::Graph> load_latest_snapshot() noexcept {
+    try {
+      const auto qdcg_dir = repo_root / ".qdcg";
+      qdcg::core::Manifest manifest{qdcg_dir / "manifest.json"};
 
-    std::thread([iu_graph = idx_update.graph,
-                 iu_res = std::move(idx_update.result), opts = std::move(opts),
-                 this]() noexcept -> void {
-      auto idx_r = qdcg::core::commit_snapshot(opts, iu_graph, iu_res);
-
-      auto formatted_warnings = [&]() -> std::optional<std::string> {
-        if (!idx_r.warnings.empty()) {
-          std::string out;
-
-          for (const auto &w : idx_r.warnings) {
-            if (!out.empty())
-              out.push_back('\n');
-
-            out += std::format("\t{}: {}", w.path, w.message);
-          }
-
-          return out;
-        }
-
-        return std::nullopt;
-      }();
-
-      switch (idx_r.status) {
-      case qdcg::core::BuildStatus::Failed:
-        log(LogKind::Err, "snapshot build failed");
-        break;
-
-      case qdcg::core::BuildStatus::Unchanged:
-        log(LogKind::Log, "snapshot up-to-date");
-        break;
-
-      case qdcg::core::BuildStatus::Built:
-        log(LogKind::Log, "snapshot built");
-        break;
-
-      case qdcg::core::BuildStatus::Reindexed:
-        log(LogKind::Log, "snapshot re-indexed");
-        break;
-
-      case qdcg::core::BuildStatus::UnchangedWithWarnings:
-        log(LogKind::Warn, "snapshot up-to-date with warnings: \n{}",
-            *formatted_warnings);
-        break;
-
-      case qdcg::core::BuildStatus::BuiltWithWarnings:
-        log(LogKind::Warn, "snapshot built with warnings: \n{}",
-            *formatted_warnings);
-        break;
-
-      case qdcg::core::BuildStatus::ReindexedWithWarnings:
-        log(LogKind::Warn, "snapshot re-indexed with warnings: \n{}",
-            *formatted_warnings);
-        break;
+      if (manifest.snapshots.empty()) {
+        log(LogKind::Warn, "no snapshot found; run `qdcg index`");
+        return empty_graph();
       }
-    }).detach();
 
-    return std::make_unique<qdcg::core::Graph>(std::move(idx_update.graph));
+      auto snapshot =
+          qdcg::core::snapshot_path(qdcg_dir, manifest.snapshots.front());
+      return std::make_unique<qdcg::core::Graph>(
+          qdcg::core::snapshot_load(snapshot));
+    } catch (const std::exception &e) {
+      log(LogKind::Err, "failed to load snapshot: {}", e.what());
+      return empty_graph();
+    }
   }
 
 public:
@@ -189,7 +151,7 @@ public:
       std::exit(2);
     }
 
-    graph = get_latest_graph();
+    graph = load_latest_snapshot();
 
     std::thread([this]() { log(LogKind::Log, "Worker Started..."); }).detach();
   }
@@ -235,43 +197,45 @@ public:
             {"status", false},
             {"error", r.error},
         };
-      }
+      } else {
+        graph = std::make_unique<qdcg::core::Graph>(std::move(update.graph));
 
-      std::string_view status;
+        std::string_view status;
 
-      if (r.status == qdcg::core::BuildStatus::Built ||
-          r.status == qdcg::core::BuildStatus::BuiltWithWarnings) {
-        status = "built";
-      } else if (r.status == qdcg::core::BuildStatus::Unchanged ||
-                 r.status == qdcg::core::BuildStatus::UnchangedWithWarnings) {
-        status = "up-to-date";
-      } else if (r.status == qdcg::core::BuildStatus::Reindexed ||
-                 r.status == qdcg::core::BuildStatus::ReindexedWithWarnings) {
-        status = "re-indexed";
-      }
-
-      auto warnings = [&r]() -> std::optional<nlohmann::json> {
-        if (!r.warnings.empty()) {
-          nlohmann::json warr = nlohmann::json::array();
-          for (const auto &w : r.warnings) {
-            warr.push_back({
-                {"path", w.path},
-                {"message", w.message},
-            });
-          }
-          return warr;
+        if (r.status == qdcg::core::BuildStatus::Built ||
+            r.status == qdcg::core::BuildStatus::BuiltWithWarnings) {
+          status = "built";
+        } else if (r.status == qdcg::core::BuildStatus::Unchanged ||
+                   r.status == qdcg::core::BuildStatus::UnchangedWithWarnings) {
+          status = "up-to-date";
+        } else if (r.status == qdcg::core::BuildStatus::Reindexed ||
+                   r.status == qdcg::core::BuildStatus::ReindexedWithWarnings) {
+          status = "re-indexed";
         }
 
-        return std::nullopt;
-      }();
+        auto warnings = [&r]() -> std::optional<nlohmann::json> {
+          if (!r.warnings.empty()) {
+            nlohmann::json warr = nlohmann::json::array();
+            for (const auto &w : r.warnings) {
+              warr.push_back({
+                  {"path", w.path},
+                  {"message", w.message},
+              });
+            }
+            return warr;
+          }
 
-      body["results"] = {
-          {"index_status", status},
-          {"snapshot_path", r.snapshot_filename},
-      };
+          return std::nullopt;
+        }();
 
-      if (warnings.has_value())
-        body["results"]["warnings"] = warnings;
+        body["results"] = {
+            {"index_status", status},
+            {"snapshot_path", r.snapshot_filename},
+        };
+
+        if (warnings.has_value())
+          body["results"]["warnings"] = warnings;
+      }
     }
 
     else if (op == "query") {
@@ -281,9 +245,7 @@ public:
           request.body.value("context", int64_t{0}),
       };
 
-      auto g = get_latest_graph();
-      auto res = qdcg::core::QueryEngine(*g).exec_query(req);
-
+      auto res = qdcg::core::QueryEngine(*graph).exec_query(req);
       body["results"] = res["results"];
     }
 

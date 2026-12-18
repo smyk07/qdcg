@@ -12,7 +12,7 @@ Use the following command to list all query operations from the CLI:
 qdcg --list-queries
 ```
 
-All query operations are read-only. `-c` / `--context` affects snippet-bearing queries, the traversal depth of `call_graph`, and the top-N limit of `find_most_called`; it is ignored by other operations.
+All query operations are read-only and use the snapshot currently loaded by the project worker. Run `qdcg index --repo PATH` before the first query if no snapshot exists and after source changes; query execution does not reindex. `-c` / `--context` affects snippet-bearing queries, the traversal depth of `call_graph` / `find_dependents`, and the top-N limit of `find_most_called`; it is ignored by other operations.
 
 Node-returning query results include:
 
