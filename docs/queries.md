@@ -12,7 +12,7 @@ Use the following command to list all query operations from the CLI:
 qdcg --list-queries
 ```
 
-All query operations are read-only and use the snapshot currently loaded by the project worker. Run `qdcg index --repo PATH` before the first query if no snapshot exists and after source changes; query execution does not reindex. `-c` / `--context` affects snippet-bearing queries, the traversal depth of `call_graph` / `find_dependents`, and the top-N limit of `find_most_called`; it is ignored by other operations.
+All query operations are read-only and use the snapshot currently loaded by the project worker. Run `qdcg index --repo PATH` before the first query if no snapshot exists and after source changes; query execution does not reindex. `-c` / `--context` affects snippet-bearing queries, the traversal depth of `call_graph` / `find_dependents` / `impact_analysis`, and the top-N limit of `find_most_called`; it is ignored by other operations.
 
 Symbol-returning query results include:
 
@@ -190,6 +190,25 @@ qdcg query find_dependents pkg/module.py -c 2
 The target may be a symbol, file path, or Python module name. `context` is the maximum traversal depth: `0` defaults to `3`, positive values set the depth, and negative values return an error.
 
 Returns `nodes` and `edges`. Nodes include `id`, file, definition line, name, qualified name, kind, visibility, modifiers, decorators, and `depth` (`0` for the target, increasing outward). Edges preserve the original dependency direction (`src` is the dependent, `dst` is the dependency) with edge `kind`, `line`, and `column`. Structural `Contains`/`Defines` edges and direct self-edges are excluded; cycles are handled with a visited set. Only resolved internal dependency edges are represented.
+
+## `impact_analysis`
+
+Summarize direct and transitive impact of changing a symbol, file, or Python module.
+
+```bash
+qdcg query impact_analysis pkg.module.function -c 2
+qdcg query impact_analysis pkg/module.py -c 2
+```
+
+Built on `find_dependents`: `context` is max depth (`0` defaults to `3`; negative returns an error). Returns:
+
+- `symbol`, `depth`
+- `targets`: depth-0 seed nodes (`file`, `line`, `end_line`, `name`, `qualified_name`, `kind`)
+- `direct_dependents` / `transitive_dependents`: each includes `depth` and `relations`: `[{kind, line, column, to}]`, where `to` is the dependency's qualified name
+- `affected_files`: `[{file, count, max_depth, kinds}]` aggregated from dependent files only
+- `summary`: `{direct_count, transitive_count, file_count, edge_kinds}`
+
+The same static dependency semantics and limitations as `find_dependents` apply; symbol seeds do not automatically add module importers. Use `--filter` to keep large reports compact, e.g. `--filter '{direct_dependents,affected_files,summary}'`.
 
 ## `file_context`
 

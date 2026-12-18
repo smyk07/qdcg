@@ -49,7 +49,7 @@ Arguments:
   - `0` returns only the matching line
   - positive values add surrounding lines
 
-  For `call_graph`, `context` sets traversal depth. For `find_dependents`, it sets max dependency depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
+  For `call_graph`, `context` sets traversal depth. For `find_dependents` and `impact_analysis`, it sets max dependency depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
 - `--filter EXPR`: filter/select parts of `results` before printing. The outer response envelope (`status`, `error`, `id`, `format_version`) is preserved, and error responses bypass filtering.
 
 Queries read the graph currently loaded by the worker; they do not scan or reindex the repository. If no snapshot exists yet, run `qdcg index --repo PATH` first. The worker loads the latest snapshot during startup, and `qdcg index` updates the loaded graph immediately.

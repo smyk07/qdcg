@@ -19,6 +19,7 @@
 #include "core/queries/find_subclasses.hpp"
 #include "core/queries/find_superclasses.hpp"
 #include "core/queries/find_symbols.hpp"
+#include "core/queries/impact_analysis.hpp"
 #include "core/queries/symbol_context.hpp"
 
 #include <nlohmann/json.hpp>
@@ -138,6 +139,12 @@ constexpr QueryEntry kQueries[] = {
         "symbol_context",
         "Return a compact context bundle for a symbol.",
         &queries::symbol_context,
+    },
+    {
+        "impact_analysis",
+        "Summarize direct and transitive impact of changing a symbol, file, "
+        "or module.",
+        &queries::impact_analysis,
     },
 };
 

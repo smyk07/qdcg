@@ -723,6 +723,7 @@ TEST_CASE("QueryEngine: get_all_queries lists supported operations") {
   CHECK(queries.contains("find_overrides: "));
   CHECK(queries.contains("call_graph: "));
   CHECK(queries.contains("symbol_context: "));
+  CHECK(queries.contains("impact_analysis: "));
   CHECK(queries.contains("file_context: "));
   CHECK(queries.contains("file_summary: "));
 }
@@ -2626,4 +2627,185 @@ TEST_CASE("queries: src layout fallback and standard node fields") {
   REQUIRE(dependent != dep_nodes.end());
   CHECK((*dependent)["line"] == 8);
   CHECK((*dependent)["end_line"] == 10);
+}
+
+TEST_CASE("impact_analysis: summarizes direct and transitive dependents") {
+  Graph g;
+  auto fid_a =
+      g.add_file({.path = "a.py", .sha256 = "a", .language = Lang::Python});
+  auto fid_b =
+      g.add_file({.path = "b.py", .sha256 = "b", .language = Lang::Python});
+  auto fid_c =
+      g.add_file({.path = "c.py", .sha256 = "c", .language = Lang::Python});
+
+  auto file_a = g.add_node({.kind = NodeKind::File,
+                            .name = "a.py",
+                            .qualified_name = "a.py",
+                            .file_id = fid_a,
+                            .start_line = 1,
+                            .end_line = 30});
+  auto file_b = g.add_node({.kind = NodeKind::File,
+                            .name = "b.py",
+                            .qualified_name = "b.py",
+                            .file_id = fid_b,
+                            .start_line = 1,
+                            .end_line = 30});
+  auto file_c = g.add_node({.kind = NodeKind::File,
+                            .name = "c.py",
+                            .qualified_name = "c.py",
+                            .file_id = fid_c,
+                            .start_line = 1,
+                            .end_line = 30});
+
+  auto target = g.add_node({.kind = NodeKind::Function,
+                            .name = "target",
+                            .qualified_name = "a.target",
+                            .file_id = fid_a,
+                            .start_line = 10,
+                            .end_line = 12});
+  auto caller = g.add_node({.kind = NodeKind::Function,
+                            .name = "call1",
+                            .qualified_name = "b.call1",
+                            .file_id = fid_b,
+                            .start_line = 5,
+                            .end_line = 8});
+  auto referencer = g.add_node({.kind = NodeKind::Function,
+                                .name = "ref1",
+                                .qualified_name = "b.ref1",
+                                .file_id = fid_b,
+                                .start_line = 12,
+                                .end_line = 15});
+  auto transitive = g.add_node({.kind = NodeKind::Function,
+                                .name = "trans1",
+                                .qualified_name = "c.trans1",
+                                .file_id = fid_c,
+                                .start_line = 4,
+                                .end_line = 6});
+
+  for (auto [src, dst] :
+       std::vector<std::pair<NodeId, NodeId>>{{file_a, target},
+                                              {file_b, caller},
+                                              {file_b, referencer},
+                                              {file_c, transitive}}) {
+    g.add_edge({.src = src, .dst = dst, .kind = EdgeKind::Contains});
+  }
+
+  g.add_edge({.src = caller,
+              .dst = target,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 6, .column = 1}});
+  g.add_edge({.src = referencer,
+              .dst = target,
+              .kind = EdgeKind::References,
+              .location = {.line = 13, .column = 2}});
+  g.add_edge({.src = transitive,
+              .dst = caller,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 5, .column = 1}});
+  g.add_edge({.src = file_b,
+              .dst = file_a,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 1, .column = 1}});
+  g.add_edge({.src = file_c,
+              .dst = file_b,
+              .kind = EdgeKind::Imports,
+              .location = {.line = 1, .column = 1}});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto report = q.exec_query(QueryRequest{
+      .op = "impact_analysis", .symbol = "a.target", .context = 2});
+  CHECK(report["status"] == true);
+  CHECK(report["op"] == "impact_analysis");
+  const auto &results = report["results"];
+  CHECK(results["symbol"] == "a.target");
+  CHECK(results["depth"] == 2);
+
+  REQUIRE(results["targets"].size() == 1);
+  CHECK(results["targets"][0]["file"] == "a.py");
+  CHECK(results["targets"][0]["line"] == 10);
+  CHECK(results["targets"][0]["end_line"] == 12);
+  CHECK(results["targets"][0]["name"] == "target");
+  CHECK(results["targets"][0]["qualified_name"] == "a.target");
+  CHECK(results["targets"][0]["kind"] == "function");
+  CHECK_FALSE(results["targets"][0].contains("depth"));
+
+  REQUIRE(results["direct_dependents"].size() == 2);
+  const auto &direct = results["direct_dependents"];
+  CHECK(direct[0]["qualified_name"] == "b.call1");
+  CHECK(direct[0]["depth"] == 1);
+  REQUIRE(direct[0]["relations"].size() == 1);
+  CHECK(direct[0]["relations"][0]["kind"] == "calls");
+  CHECK(direct[0]["relations"][0]["line"] == 6);
+  CHECK(direct[0]["relations"][0]["column"] == 1);
+  CHECK(direct[0]["relations"][0]["to"] == "a.target");
+  CHECK(direct[1]["qualified_name"] == "b.ref1");
+  CHECK(direct[1]["relations"][0]["kind"] == "references");
+  CHECK(direct[1]["relations"][0]["line"] == 13);
+  CHECK(direct[1]["relations"][0]["to"] == "a.target");
+
+  REQUIRE(results["transitive_dependents"].size() == 1);
+  const auto &trans = results["transitive_dependents"][0];
+  CHECK(trans["qualified_name"] == "c.trans1");
+  CHECK(trans["depth"] == 2);
+  REQUIRE(trans["relations"].size() == 1);
+  CHECK(trans["relations"][0]["kind"] == "calls");
+  CHECK(trans["relations"][0]["line"] == 5);
+  CHECK(trans["relations"][0]["to"] == "b.call1");
+
+  REQUIRE(results["affected_files"].size() == 2);
+  CHECK(results["affected_files"][0]["file"] == "b.py");
+  CHECK(results["affected_files"][0]["count"] == 2);
+  CHECK(results["affected_files"][0]["max_depth"] == 1);
+  CHECK(results["affected_files"][0]["kinds"] ==
+        std::vector<std::string>{"calls", "references"});
+  CHECK(results["affected_files"][1]["file"] == "c.py");
+  CHECK(results["affected_files"][1]["count"] == 1);
+  CHECK(results["affected_files"][1]["max_depth"] == 2);
+  CHECK(results["affected_files"][1]["kinds"] ==
+        std::vector<std::string>{"calls"});
+
+  CHECK(results["summary"]["direct_count"] == 2);
+  CHECK(results["summary"]["transitive_count"] == 1);
+  CHECK(results["summary"]["file_count"] == 2);
+  CHECK(results["summary"]["edge_kinds"]["calls"] == 2);
+  CHECK(results["summary"]["edge_kinds"]["references"] == 1);
+
+  auto shallow = q.exec_query(QueryRequest{
+      .op = "impact_analysis", .symbol = "a.target", .context = 1});
+  REQUIRE(shallow["results"]["direct_dependents"].size() == 2);
+  CHECK(shallow["results"]["transitive_dependents"].empty());
+  CHECK(shallow["results"]["affected_files"].size() == 1);
+  CHECK(shallow["results"]["summary"]["edge_kinds"]["calls"] == 1);
+
+  auto file_report = q.exec_query(
+      QueryRequest{.op = "impact_analysis", .symbol = "a.py", .context = 2});
+  REQUIRE(file_report["results"]["targets"].size() == 1);
+  CHECK(file_report["results"]["targets"][0]["kind"] == "file");
+  REQUIRE(file_report["results"]["direct_dependents"].size() == 1);
+  CHECK(file_report["results"]["direct_dependents"][0]["qualified_name"] ==
+        "b.py");
+  REQUIRE(file_report["results"]["transitive_dependents"].size() == 1);
+  CHECK(file_report["results"]["transitive_dependents"][0]["qualified_name"] ==
+        "c.py");
+
+  auto unknown =
+      q.exec_query(QueryRequest{.op = "impact_analysis", .symbol = "missing"});
+  CHECK(unknown["status"] == true);
+  CHECK(unknown["results"]["depth"] == 3);
+  CHECK(unknown["results"]["targets"].empty());
+  CHECK(unknown["results"]["direct_dependents"].empty());
+  CHECK(unknown["results"]["transitive_dependents"].empty());
+  CHECK(unknown["results"]["affected_files"].empty());
+  CHECK(unknown["results"]["summary"]["direct_count"] == 0);
+  CHECK(unknown["results"]["summary"]["transitive_count"] == 0);
+  CHECK(unknown["results"]["summary"]["file_count"] == 0);
+  CHECK(unknown["results"]["summary"]["edge_kinds"].empty());
+
+  auto negative = q.exec_query(QueryRequest{
+      .op = "impact_analysis", .symbol = "a.target", .context = -1});
+  CHECK(negative["status"] == false);
+  CHECK(negative["op"] == "impact_analysis");
+  CHECK(negative["error"] == "context must be non-negative");
 }

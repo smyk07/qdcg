@@ -31,7 +31,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
   - `src/requests/sessions.py` + `Session.request` → `src.requests.sessions.Session.request`
   - `src/requests/__init__.py` + top-level `name` → `src.requests.name`
   - `tests/test_requests.py` + `test_name` → `tests.test_requests.test_name`
-- `-c` / `--context`: snippet lines for `find_def`/`find_refs`/`symbol_context`/`find_enclosing_symbol` (`-1` off, `0` stored snippet, `>0` expand); depth for `call_graph`/`find_dependents` (`0` → 3); top N for `find_most_called` (`0` → 10).
+- `-c` / `--context`: snippet lines for `find_def`/`find_refs`/`symbol_context`/`find_enclosing_symbol` (`-1` off, `0` stored snippet, `>0` expand); depth for `call_graph`/`find_dependents`/`impact_analysis` (`0` → 3); top N for `find_most_called` (`0` → 10).
 - `--filter EXPR` filters `results` client-side; envelope/errors preserved. Syntax: fields, `[]`, projections `{a,b}`, and keyed/nested entries `{nodes: nodes[].{file,line}, edges: edges[].{src,dst,kind,line}}` (optional `[selector]` grouping allowed in keyed values). Shorthand entries omit missing fields; keyed missing paths/invalid syntax exit nonzero.
 
 ## Output Filtering
@@ -112,6 +112,7 @@ qdcg query find_callers src.requests.models.Request
 qdcg query find_callees src.requests.sessions.Session.request
 qdcg query call_graph src.requests.sessions.Session.request -c 2
 qdcg query find_dependents src.requests.models.Request -c 2
+qdcg query impact_analysis src.requests.models.Request -c 2
 qdcg query find_most_called "" -c 10
 qdcg query find_most_called ./src/requests -c 10
 qdcg query find_imports src/requests/sessions.py
@@ -129,7 +130,7 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 
 1. Start with `file_summary`, `symbol_context`, or `find_enclosing_symbol`/`find_symbols`.
 2. Resolve exact identity with `find_def` or `find_symbols`; if a query is empty, inspect the file/symbols rather than trying many name variants.
-3. Trace relationships once with `find_callers`/`find_callees`, then expand via `call_graph`/`find_dependents`.
+3. Trace relationships once with `find_callers`/`find_callees`, then expand via `call_graph`/`find_dependents`; use `impact_analysis` for a summarized blast-radius report.
 4. Use `-c -1` for metadata-only snippets and `--filter` to keep output compact (preserve identity fields needed for follow-ups).
 5. Verify callers/dependents in source when dynamic dispatch is possible; stop querying once enough evidence exists.
 6. Avoid blindly probing aliases/inherited names; confirm resolved targets first. Fewer targeted queries beat exhaustive query loops.
