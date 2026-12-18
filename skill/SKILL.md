@@ -1,11 +1,11 @@
 ---
 name: qdcg
-description: Query Python repositories structurally with the qdcg CLI for definitions, references, call graphs, imports, inheritance, decorators, file outlines, and impact analysis. Use when exploring unfamiliar code or tracing relationships instead of grep or broad file reads.
+description: Query Python and JavaScript/JSX repositories structurally with the qdcg CLI for definitions, references, call graphs, imports, inheritance, decorators, file outlines, and impact analysis. Use when exploring unfamiliar code or tracing relationships instead of grep or broad file reads.
 ---
 
 # QDCG Code Graph Queries
 
-Use `qdcg` for structural questions about a Python codebase: definitions, callers/callees, references, call graphs, imports, inheritance, decorators, file outlines, and impact. Use grep/reads for literal text, comments, strings, dynamic runtime behavior, or unresolved/external code.
+Use `qdcg` for structural questions about a Python or JavaScript/JSX codebase: definitions, callers/callees, references, call graphs, imports, inheritance, decorators, file outlines, and impact. Use grep/reads for literal text, comments, strings, dynamic runtime behavior, or unresolved/external code.
 
 ## Prerequisites
 
@@ -31,6 +31,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
   - `src/requests/sessions.py` + `Session.request` → `src.requests.sessions.Session.request`
   - `src/requests/__init__.py` + top-level `name` → `src.requests.name`
   - `tests/test_requests.py` + `test_name` → `tests.test_requests.test_name`
+  - JS/JSX: `src/components/Button.jsx` + `Button` → `src.components.Button.Button`; module names omit extension (`src.app` → `src/app.js`).
 - `-c` / `--context`: snippet lines for `find_def`/`find_refs`/`symbol_context`/`find_enclosing_symbol` (`-1` off, `0` stored snippet, `>0` expand); depth for `call_graph`/`find_dependents`/`impact_analysis` (`0` → 3); top N for `find_most_called` (`0` → 10).
 - `--filter EXPR` filters `results` client-side; envelope/errors preserved. Syntax: fields, `[]`, projections `{a,b}`, and keyed/nested entries `{nodes: nodes[].{file,line}, edges: edges[].{src,dst,kind,line}}` (optional `[selector]` grouping allowed in keyed values). Shorthand entries omit missing fields; keyed missing paths/invalid syntax exit nonzero.
 
@@ -139,10 +140,10 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 
 ## Limitations and Gotchas
 
-- Python only for symbols/semantic edges; JS files are file nodes only. External/stdlib calls/imports are omitted.
+- Supports Python and JavaScript/JSX. JS/JSX: ESM imports + relative resolution, default/named/namespace imports, local/barrel re-exports (`export *`), classes/functions/arrows/object methods, `extends`, simple constructor/class-alias/`this`/field receivers, `super`, and JSX component refs (as `references`). CommonJS, dynamic imports, `export * as`, decorators, overloads, complex receivers/prototype mutation, and TypeScript are unresolved. External/stdlib calls/imports are omitted.
 - `find_refs` returns only semantic `calls`, `references`, `imports`, and `inherits` edges (no structural `contains`).
 - `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` = dependent, `dst` = dependency.
-- Receiver-type inference covers local assignments, `with ... as`, return annotations, inherited methods, simple aliases, and unique subclass overrides; complex dynamic dispatch can still be missed.
+- Python receiver inference covers local assignments, `with ... as`, return annotations, inherited methods, simple aliases, unique overrides; JS covers simple constructor/class-alias/`this`/field/namespace receivers and object methods. Complex dynamic dispatch can be missed.
 - `find_most_called` counts static call sites, ignores direct self-recursion, reports `call_count`/`caller_count`; `find_decorated` matches names without `@` and includes raw `args` in `decorators`.
-- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths (including `src/`), with unambiguous suffix fallback. Re-export chains through `__init__.py` are not followed as symbol calls; `impact_analysis.module_importers` reports file-level importers separately.
+- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths/module names with unambiguous suffix fallback. Python `__init__.py` re-export chains are not followed as symbol calls (JS local/barrel re-exports are); `impact_analysis.module_importers` reports file-level importers separately.
 - Queries reflect the last explicit `qdcg index`; run it again after editing source. If a symbol seems missing, try its full qualified name or inspect the file before assuming absence.

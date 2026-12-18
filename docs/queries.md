@@ -21,7 +21,13 @@ Symbol-returning query results include:
 - `modifiers`: an array of active modifiers such as `static`, `async`, `abstract`, `override`, or `overload`
 - `decorators`: an array of `{name, args, line}` objects in declaration order, such as `{"name": "app.get", "args": "\"/\"", "line": 12}`. Omitted by `find_imports` and `find_importers` (file nodes).
 
-Qualified names use repo-relative directory paths (for example `src.requests.api.request`); unambiguous path suffixes such as `requests.api.request` also resolve. Python semantic imports apply the same unique source-root fallback (`from requests.models import ...` resolves to `src.requests.models`), while ambiguous multi-root matches remain unresolved.
+Qualified names use repo-relative directory paths (for example `src.requests.api.request`); unambiguous path suffixes such as `requests.api.request` also resolve. Python semantic imports apply the same unique source-root fallback (`from requests.models import ...` resolves to `src.requests.models`), while ambiguous multi-root matches remain unresolved. JavaScript/JSX module names use the repo-relative path without extension with `/` replaced by `.` (`src/components/Button.jsx` defines `src.components.Button.Button`). File/module queries accept both file paths and module names for Python and JavaScript/JSX.
+
+Language notes:
+
+- **Python**: classes, functions, methods, variables, parameters, decorators, overloads, inheritance, lexical/import resolution, and local receiver inference.
+- **JavaScript/JSX**: classes, functions, arrow/function expressions, class/object methods, variables, parameters, calls (direct, method, constructor, `this`/`super`, simple receiver bindings), ESM imports/exports with relative file resolution (`.js`/`.jsx`, extensionless paths, `index` files), default/named/namespace imports, local re-exports and barrels (`export ... from`, `export * from`) with cycle/ambiguity safeguards, class `extends` inheritance, and JSX component references recorded as `references` edges (intrinsic lowercase tags ignored). `static`/`async` modifiers and `private` visibility for `#private` names are recorded.
+- Unsupported JavaScript/JSX forms remain unresolved rather than guessed: CommonJS `require`/`module.exports`, dynamic `import()`, `export * as namespace`, decorators, overloads (JS has none), complex dynamic receivers/prototype mutation/`eval`, and TypeScript (`.ts`/`.tsx`). JSX is supported through the same `Lang::JavaScript` language/extractor as `.js`.
 
 ## `find_def`
 
@@ -53,7 +59,7 @@ qdcg query find_decorated '^app\.(get|post)$'
 qdcg query find_decorated '^(pytest\.fixture|staticmethod)$'
 ```
 
-Matching is case-sensitive ECMAScript regex against decorator names without `@`. Returns `nodes` sorted by file, line, and qualified name, including file, definition line, name, qualified name, kind, visibility, modifiers, and all decorators in declaration order. Invalid regexes return an error response.
+Matching is case-sensitive ECMAScript regex against decorator names without `@`; JavaScript decorators are not currently extracted. Returns `nodes` sorted by file, line, and qualified name, including file, definition line, name, qualified name, kind, visibility, modifiers, and all decorators in declaration order. Invalid regexes return an error response.
 
 ## `find_most_called`
 
@@ -65,7 +71,7 @@ qdcg query find_most_called pkg.module -c 5
 qdcg query find_most_called ./src/requests -c 5
 ```
 
-`symbol` scopes target definitions: `""`, `"*"`, or `"."` for all files; otherwise a file path, Python module name, or directory path (all indexed files beneath it). Unresolved scopes return `nodes: []`.
+`symbol` scopes target definitions: `""`, `"*"`, or `"."` for all files; otherwise a file path, Python or JavaScript/JSX module name, or directory path (all indexed files beneath it). Unresolved scopes return `nodes: []`.
 
 `context` is top N: `0` defaults to `10`, positive sets the limit, and negative returns an error.
 
@@ -79,7 +85,7 @@ Find incoming references, calls, imports, and inheritance edges for a symbol.
 qdcg query find_refs pkg.module.function
 ```
 
-Returns semantic references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet; structural `contains`/`defines` edges are excluded. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
+Returns semantic references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet; structural `contains`/`defines` edges are excluded. JavaScript JSX component usages appear as `references` edges. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
 
 ## `find_callers`
 
@@ -110,9 +116,9 @@ qdcg query find_importers pkg.module
 qdcg query find_importers ./path/to/file
 ```
 
-Accepts file paths and Python module names. Returns importing files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers.
+Accepts file paths and Python or JavaScript/JSX module names. Returns importing files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers.
 
-Only imports that resolve to indexed repository files are represented. External packages are not included.
+Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM paths (including extensionless and `index` files) and `export ... from` sources; external packages are not included.
 
 ## `find_imports`
 
@@ -123,9 +129,9 @@ qdcg query find_imports pkg.module
 qdcg query find_imports ./path/to/file
 ```
 
-Accepts file paths and Python module names. Returns imported files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers in the source file.
+Accepts file paths and Python or JavaScript/JSX module names. Returns imported files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers in the source file.
 
-Only imports that resolve to indexed repository files are represented.
+Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM paths (including extensionless and `index` files) and `export ... from` sources; external packages are not included.
 
 ## `find_superclasses`
 
@@ -156,7 +162,7 @@ qdcg query find_overloads pkg.module.function
 qdcg query find_overloads pkg.module.ClassName.method
 ```
 
-Returns a `nodes` list containing all definitions in the same file and qualified name when the group contains at least one `overload` modifier. Each node includes `role`: `overload` or `implementation`.
+Returns a `nodes` list containing all definitions in the same file and qualified name when the group contains at least one `overload` modifier. Each node includes `role`: `overload` or `implementation`. JavaScript has no overload declarations, so JS queries return an empty list.
 
 ## `find_overrides`
 
@@ -166,7 +172,7 @@ Find ancestor methods overridden by a method, traversing the class inheritance c
 qdcg query find_overrides pkg.module.ClassName.method
 ```
 
-Returns deduplicated method nodes from ancestor classes with the same method name. Each node includes file, definition line, name, qualified name, kind, visibility, and modifiers.
+Returns deduplicated method nodes from ancestor classes with the same method name. Works for Python multiple inheritance and JavaScript class `extends`. Each node includes file, definition line, name, qualified name, kind, visibility, and modifiers.
 
 ## `call_graph`
 
@@ -187,13 +193,13 @@ qdcg query find_dependents pkg.module.function -c 2
 qdcg query find_dependents pkg/module.py -c 2
 ```
 
-The target may be a symbol, file path, or Python module name. `context` is the maximum traversal depth: `0` defaults to `3`, positive values set the depth, and negative values return an error.
+The target may be a symbol, file path, or Python/JavaScript/JSX module name. `context` is the maximum traversal depth: `0` defaults to `3`, positive values set the depth, and negative values return an error.
 
 Returns `nodes` and `edges`. Nodes include `id`, file, definition line, name, qualified name, kind, visibility, modifiers, decorators, and `depth` (`0` for the target, increasing outward). Edges preserve the original dependency direction (`src` is the dependent, `dst` is the dependency) with edge `kind`, `line`, and `column`. Structural `Contains`/`Defines` edges and direct self-edges are excluded; cycles are handled with a visited set. Only resolved internal dependency edges are represented.
 
 ## `impact_analysis`
 
-Summarize direct and transitive impact of changing a symbol, file, or Python module.
+Summarize direct and transitive impact of changing a symbol, file, or module.
 
 ```bash
 qdcg query impact_analysis pkg.module.function -c 2
@@ -240,7 +246,7 @@ qdcg query file_summary path/to/file.py
 qdcg query file_summary pkg.module
 ```
 
-Accepts a file path or Python module name. Returns `file`, `name`, `line_count`, `imports` (`file` plus `import_lines`), and top-level `symbols` with line range, name, qualified name, kind, visibility, and modifiers. Nested classes, methods, parameters, and local variables are excluded using the graph's `Contains` ownership edges. External/unresolved imports are omitted. Unknown files return an empty summary, and `--context` is ignored.
+Accepts a file path or Python/JavaScript/JSX module name. Returns `file`, `name`, `line_count`, `imports` (`file` plus `import_lines`), and top-level `symbols` with line range, name, qualified name, kind, visibility, and modifiers. Nested classes, methods, parameters, and local variables are excluded using the graph's `Contains` ownership edges. External/unresolved imports are omitted. Unknown files return an empty summary, and `--context` is ignored.
 
 ## `symbol_context`
 

@@ -168,7 +168,9 @@ std::vector<NodeId> resolve_file_candidates(const Graph &graph,
 
   if (!module_path.empty()) {
     for (const std::string &path :
-         {module_path + ".py", module_path + "/__init__.py"}) {
+         {module_path + ".py", module_path + "/__init__.py",
+          module_path + ".js", module_path + ".jsx", module_path + "/index.js",
+          module_path + "/index.jsx"}) {
       for (NodeId id : graph.find_exact(path))
         add_file(id);
     }
@@ -193,6 +195,10 @@ std::vector<NodeId> resolve_file_candidates(const Graph &graph,
     if (!module_path.empty()) {
       suffix_paths.push_back(module_path + ".py");
       suffix_paths.push_back(module_path + "/__init__.py");
+      suffix_paths.push_back(module_path + ".js");
+      suffix_paths.push_back(module_path + ".jsx");
+      suffix_paths.push_back(module_path + "/index.js");
+      suffix_paths.push_back(module_path + "/index.jsx");
     }
 
     std::vector<NodeId> matched_files;

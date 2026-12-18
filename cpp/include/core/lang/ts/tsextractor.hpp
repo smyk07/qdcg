@@ -31,6 +31,7 @@ struct RawImport {
   std::string alias;
   std::uint32_t level;
   bool is_from;
+  bool is_reexport = false;
   EdgeLocation location{};
   std::string default_snippet = "";
 };

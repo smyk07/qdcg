@@ -1,0 +1,838 @@
+#include "core/errors.hpp"
+#include "core/graph.hpp"
+#include "core/indexer.hpp"
+#include "core/lang/languages.hpp"
+#include "core/lang/ts/javascripttsextractor.hpp"
+#include "core/manifest.hpp"
+#include "core/query_engine.hpp"
+#include "core/snapshot.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace qdcg::core;
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct TempRepo {
+  fs::path path;
+
+  explicit TempRepo(std::string_view name) {
+    path = fs::temp_directory_path() / ("qdcg-js-" + std::string(name));
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    fs::create_directories(path);
+  }
+
+  ~TempRepo() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+
+  void write(std::string_view relative, std::string_view content) const {
+    const fs::path file = path / relative;
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file);
+    out << content;
+  }
+};
+
+const Node *find_node(const Graph &graph, std::string_view qualified_name) {
+  for (const Node &node : graph.nodes) {
+    if (node.qualified_name == qualified_name)
+      return &node;
+  }
+
+  return nullptr;
+}
+
+bool has_edge(const Graph &graph, std::string_view src_qname,
+              std::string_view dst_qname, EdgeKind kind) {
+  const Node *src = find_node(graph, src_qname);
+  const Node *dst = find_node(graph, dst_qname);
+
+  if (!src || !dst)
+    return false;
+
+  return std::ranges::any_of(graph.edges, [&](const Edge &edge) {
+    return edge.src == src->id && edge.dst == dst->id && edge.kind == kind;
+  });
+}
+
+std::set<std::string> node_names(const nlohmann::ordered_json &response,
+                                 std::string_view key = "nodes") {
+  std::set<std::string> out;
+
+  for (const auto &node : response["results"][std::string(key)])
+    out.insert(node["qualified_name"].get<std::string>());
+
+  return out;
+}
+
+void write_demo_repo(const TempRepo &repo) {
+  repo.write("src/math.js", R"(export function add(a, b) {
+  return a + b;
+}
+
+export class Calculator {
+  constructor() {
+    this.engine = new Engine();
+  }
+
+  add(x) {
+    return add(x, 1) + this.engine.compute(x);
+  }
+
+  static create() {
+    return new Calculator();
+  }
+}
+
+export class Engine {
+  compute(x) {
+    return x;
+  }
+}
+)");
+
+  repo.write("src/factory.js", R"(import { add, Calculator } from "./math";
+
+export function compute(v) {
+  return add(v, 2);
+}
+
+export function make() {
+  const calc = new Calculator();
+  return calc.add(3);
+}
+
+export class Base {
+  run() {
+    return 1;
+  }
+}
+
+export class Child extends Base {
+  run() {
+    return super.run();
+  }
+}
+
+export function shadowed(add) {
+  return add(1);
+}
+
+export function localShadow() {
+  const add = () => 2;
+  return add();
+}
+
+export function hoisted() {
+  return later();
+}
+
+function later() {
+  return 1;
+}
+
+export const alias = Calculator;
+
+export function fromAlias() {
+  const C = alias;
+  const c = new C();
+  return c.add(4);
+}
+)");
+
+  repo.write("src/barrel.js", R"(export { add } from "./math";
+export { Calculator as Calc } from "./math";
+export * from "./factory";
+)");
+
+  repo.write("src/reexport.js", R"(import { add as plus } from "./math";
+export { plus as add };
+)");
+
+  repo.write("src/reexport_barrel.js", R"(export { add } from "./reexport";
+)");
+
+  repo.write("src/use_reexport.js", R"(import { add } from "./reexport_barrel";
+
+export function useAdd(v) {
+  return add(v, 5);
+}
+)");
+
+  repo.write("src/cycle_a.js", R"(export * from "./cycle_b";
+)");
+
+  repo.write("src/cycle_b.js", R"(export * from "./cycle_a";
+)");
+
+  repo.write("src/use_cycle.js", R"(import { missing } from "./cycle_a";
+
+export function useMissing() {
+  return missing();
+}
+)");
+
+  repo.write("src/ambiguous_a.js", R"(export function dup() {
+  return 1;
+}
+)");
+
+  repo.write("src/ambiguous_b.js", R"(export function dup() {
+  return 2;
+}
+)");
+
+  repo.write("src/ambiguous_barrel.js", R"(export * from "./ambiguous_a";
+export * from "./ambiguous_b";
+)");
+
+  repo.write("src/use_ambiguous.js",
+             R"(import { dup } from "./ambiguous_barrel";
+
+export function callDup() {
+  return dup();
+}
+)");
+
+  repo.write("src/default.js", R"(export default class Widget {
+  draw() {
+    return 1;
+  }
+}
+)");
+
+  repo.write("src/use_default.js", R"(import Widget from "./default";
+
+export function build() {
+  const widget = new Widget();
+  return widget.draw();
+}
+)");
+
+  repo.write("src/default_fn.js", R"(export default function greet() {
+  return 1;
+}
+)");
+
+  repo.write("src/use_default_fn.js", R"(import hello from "./default_fn";
+
+export function callGreet() {
+  return hello();
+}
+)");
+
+  repo.write("src/components/Button.jsx", R"(export function Button({ label }) {
+  return <button>{label}</button>;
+}
+
+export class Panel {
+  render() {
+    return <Button label="panel" />;
+  }
+}
+)");
+
+  repo.write("src/components/App.jsx", R"(import { Button } from "./Button";
+import * as UI from "./Button";
+
+export function App() {
+  return <div><Button label="x" /><UI.Button /></div>;
+}
+)");
+
+  repo.write("src/app.js",
+             R"(import { add, Calc, compute, Child } from "./barrel";
+import * as math from "./math";
+
+export const total = (v) => add(v, 1);
+
+export function run(v) {
+  const c = new Calc();
+  const child = new Child();
+  return compute(v) + c.add(v) + math.add(v, 3) + child.run();
+}
+
+export function localObj() {
+  const obj = { helper() { return 1; } };
+  return obj.helper();
+}
+)");
+
+  repo.write("src/service.js", R"(export class Worker {
+  run() {
+    return 1;
+  }
+}
+
+export class Service {
+  worker = new Worker();
+
+  start() {
+    return this.worker.run();
+  }
+}
+)");
+}
+
+Graph build_repo_graph(const TempRepo &repo) {
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+
+  REQUIRE(update.result.warnings.empty());
+  REQUIRE(update.result.status == BuildStatus::Built);
+
+  return std::move(update.graph);
+}
+
+} // namespace
+
+TEST_CASE("JavaScriptTSExtractor: declarations, scopes, modifiers and calls") {
+  TempRepo repo("syntax-declarations");
+  repo.write("test.js", R"(const arrow = (a, b = 1) => a + b;
+function greet(name) {
+  return name;
+}
+async function fetchData(url) {}
+class Base {}
+class Service extends Base {
+  #privateField = 1;
+  handler = (event) => event;
+  static async create(id) {
+    const svc = new Service();
+    return svc;
+  }
+}
+const obj = {
+  method(x) { return x; },
+  fn: (y) => y,
+};
+)");
+
+  lang::ts::JavaScriptTSExtractor extractor(repo.path);
+  auto res = extractor.extract_syn(repo.path / "test.js");
+
+  auto node = [&](std::string_view qname) -> const Node * {
+    for (const Node &candidate : res.nodes) {
+      if (candidate.qualified_name == qname)
+        return &candidate;
+    }
+
+    return nullptr;
+  };
+
+  REQUIRE(node("test.arrow") != nullptr);
+  CHECK(node("test.arrow")->kind == NodeKind::Function);
+  CHECK(node("test.arrow")->start_line == 1);
+  CHECK(node("test.arrow.a") != nullptr);
+  CHECK(node("test.arrow.a")->kind == NodeKind::Parameter);
+  CHECK(node("test.arrow.b") != nullptr);
+
+  REQUIRE(node("test.greet") != nullptr);
+  CHECK(node("test.greet")->kind == NodeKind::Function);
+  CHECK(node("test.greet.name") != nullptr);
+
+  REQUIRE(node("test.fetchData") != nullptr);
+  CHECK(node("test.fetchData")->modifiers.is_async == true);
+  CHECK(node("test.fetchData.url") != nullptr);
+
+  REQUIRE(node("test.Base") != nullptr);
+  CHECK(node("test.Base")->kind == NodeKind::Class);
+
+  REQUIRE(node("test.Service") != nullptr);
+  CHECK(node("test.Service")->kind == NodeKind::Class);
+
+  REQUIRE(node("test.Service.#privateField") != nullptr);
+  CHECK(node("test.Service.#privateField")->kind == NodeKind::Variable);
+  CHECK(node("test.Service.#privateField")->visibility == Visibility::Private);
+
+  REQUIRE(node("test.Service.handler") != nullptr);
+  CHECK(node("test.Service.handler")->kind == NodeKind::Method);
+  CHECK(node("test.Service.handler.event") != nullptr);
+
+  REQUIRE(node("test.Service.create") != nullptr);
+  CHECK(node("test.Service.create")->kind == NodeKind::Method);
+  CHECK(node("test.Service.create")->modifiers.is_static == true);
+  CHECK(node("test.Service.create")->modifiers.is_async == true);
+  CHECK(node("test.Service.create.id") != nullptr);
+  CHECK(node("test.Service.create.svc") != nullptr);
+  CHECK(node("test.Service.create.svc")->kind == NodeKind::Variable);
+
+  REQUIRE(node("test.obj") != nullptr);
+  CHECK(node("test.obj")->kind == NodeKind::Variable);
+  REQUIRE(node("test.obj.method") != nullptr);
+  CHECK(node("test.obj.method")->kind == NodeKind::Method);
+  CHECK(node("test.obj.method.x") != nullptr);
+  REQUIRE(node("test.obj.fn") != nullptr);
+  CHECK(node("test.obj.fn")->kind == NodeKind::Method);
+  CHECK(node("test.obj.fn.y") != nullptr);
+
+  bool inherits_base = false;
+  bool calls_service = false;
+
+  for (const auto &ref : res.unresolved_refs) {
+    if (ref.kind == EdgeKind::Inherits && ref.target == "Base") {
+      inherits_base = true;
+      const Node &service = res.nodes[ref.src_local];
+      CHECK(service.qualified_name == "test.Service");
+      CHECK(ref.location.line == 7);
+    }
+
+    if (ref.kind == EdgeKind::Calls && ref.target == "Service") {
+      calls_service = true;
+      const Node &caller = res.nodes[ref.src_local];
+      CHECK(caller.qualified_name == "test.Service.create");
+      CHECK(ref.location.line == 11);
+    }
+  }
+
+  CHECK(inherits_base);
+  CHECK(calls_service);
+
+  auto has_local_edge = [&](std::string_view src, std::string_view dst) {
+    const Node *src_node = node(src);
+    const Node *dst_node = node(dst);
+    REQUIRE(src_node != nullptr);
+    REQUIRE(dst_node != nullptr);
+
+    const NodeId src_id = static_cast<NodeId>(src_node - res.nodes.data());
+    const NodeId dst_id = static_cast<NodeId>(dst_node - res.nodes.data());
+
+    return std::ranges::any_of(res.local_edges, [&](const auto &edge) {
+      return edge.src_local == src_id && edge.dst_local == dst_id &&
+             edge.kind == EdgeKind::Contains;
+    });
+  };
+
+  CHECK(has_local_edge("test.Service", "test.Service.create"));
+  CHECK(has_local_edge("test.Service.create", "test.Service.create.svc"));
+  CHECK(has_local_edge("test.Service.create", "test.Service.create.id"));
+  CHECK(has_local_edge("test.obj", "test.obj.method"));
+}
+
+TEST_CASE(
+    "JavaScriptTSExtractor: imports, exports, destructuring and JSX refs") {
+  TempRepo repo("syntax-imports-jsx");
+  repo.write("test.jsx", R"(import Default, { a, b as c } from "./mod";
+import * as ns from "./ns";
+import "./side";
+export { x as y } from "./other";
+export * from "./all";
+export function render() {
+  const { first: f, second = 2, ...rest } = data;
+  const [head, ...tail] = list;
+  return <div title={f}><Button value={c} /><ns.Panel /></div>;
+}
+)");
+
+  lang::ts::JavaScriptTSExtractor extractor(repo.path);
+  auto res = extractor.extract_syn(repo.path / "test.jsx");
+
+  REQUIRE(res.imports.size() == 7);
+
+  auto find_import = [&](std::string_view module, std::string_view name) {
+    return std::find_if(res.imports.begin(), res.imports.end(),
+                        [&](const auto &import) {
+                          return import.module == module && import.name == name;
+                        });
+  };
+
+  auto default_import = find_import("./mod", "default");
+  REQUIRE(default_import != res.imports.end());
+  CHECK(default_import->alias == "Default");
+
+  auto named_a = find_import("./mod", "a");
+  REQUIRE(named_a != res.imports.end());
+  CHECK(named_a->alias.empty());
+
+  auto named_b = find_import("./mod", "b");
+  REQUIRE(named_b != res.imports.end());
+  CHECK(named_b->alias == "c");
+
+  auto namespace_import = find_import("./ns", "*");
+  REQUIRE(namespace_import != res.imports.end());
+  CHECK(namespace_import->alias == "ns");
+
+  auto side_effect = find_import("./side", "");
+  REQUIRE(side_effect != res.imports.end());
+  CHECK(side_effect->alias.empty());
+
+  auto reexport = find_import("./other", "x");
+  REQUIRE(reexport != res.imports.end());
+  CHECK(reexport->alias == "y");
+  CHECK(reexport->is_reexport == true);
+
+  auto star_reexport = find_import("./all", "*");
+  REQUIRE(star_reexport != res.imports.end());
+  CHECK(star_reexport->is_reexport == true);
+
+  std::set<std::string> names;
+
+  for (const Node &node : res.nodes)
+    names.insert(node.qualified_name);
+
+  CHECK(names.contains("test.render"));
+  CHECK(names.contains("test.render.f"));
+  CHECK(names.contains("test.render.second"));
+  CHECK(names.contains("test.render.rest"));
+  CHECK(names.contains("test.render.head"));
+  CHECK(names.contains("test.render.tail"));
+
+  std::set<std::string> refs;
+
+  for (const auto &ref : res.unresolved_refs) {
+    if (ref.kind == EdgeKind::References)
+      refs.insert(ref.target);
+  }
+
+  CHECK(refs.contains("Button"));
+  CHECK(refs.contains("ns.Panel"));
+  CHECK(refs.contains("f"));
+  CHECK(refs.contains("c"));
+  CHECK_FALSE(refs.contains("div"));
+}
+
+TEST_CASE("JavaScriptTSExtractor: syntax errors and missing files throw") {
+  TempRepo repo("syntax-errors");
+  repo.write("broken.js", "function broken( {\n");
+  repo.write("broken.jsx", "export const x = <div>;\n");
+
+  lang::ts::JavaScriptTSExtractor extractor(repo.path);
+
+  CHECK_THROWS_AS(extractor.extract_syn(repo.path / "broken.js"),
+                  errors::extraction_error);
+  CHECK_THROWS_AS(extractor.extract_syn(repo.path / "broken.jsx"),
+                  errors::extraction_error);
+  CHECK_THROWS_AS(extractor.extract_syn(repo.path / "missing.js"),
+                  errors::extraction_error);
+}
+
+TEST_CASE("JavaScript language mapping: js and jsx share one language") {
+  CHECK(lang::lang_from_extension(".js") == Lang::JavaScript);
+  CHECK(lang::lang_from_extension(".jsx") == Lang::JavaScript);
+  CHECK(lang::lang_from_extension(".ts") == Lang::Unspecified);
+  CHECK(lang::lang_from_extension(".tsx") == Lang::Unspecified);
+  CHECK(lang::is_supported_file(".js"));
+  CHECK(lang::is_supported_file(".jsx"));
+  CHECK_FALSE(lang::is_supported_file(".ts"));
+}
+
+TEST_CASE(
+    "JavaScript semantics: calls, imports, barrels, inheritance and JSX") {
+  TempRepo repo("semantics");
+  write_demo_repo(repo);
+
+  Graph graph = build_repo_graph(repo);
+
+  REQUIRE(find_node(graph, "src.math.add") != nullptr);
+  CHECK(find_node(graph, "src.math.add")->kind == NodeKind::Function);
+  REQUIRE(find_node(graph, "src.math.Calculator") != nullptr);
+  CHECK(find_node(graph, "src.math.Calculator")->kind == NodeKind::Class);
+  REQUIRE(find_node(graph, "src.math.Calculator.add") != nullptr);
+  CHECK(find_node(graph, "src.math.Calculator.add")->kind == NodeKind::Method);
+  CHECK(find_node(graph, "src.math.Engine.compute") != nullptr);
+  CHECK(find_node(graph, "src.app.total") != nullptr);
+  CHECK(find_node(graph, "src.app.total")->kind == NodeKind::Function);
+
+  CHECK(
+      has_edge(graph, "src.factory.compute", "src.math.add", EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.factory.make", "src.math.Calculator",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.factory.make", "src.math.Calculator.add",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.math.Calculator.create", "src.math.Calculator",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.math.Calculator.add", "src.math.add",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.math.Calculator.add", "src.math.Engine.compute",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.math.Calculator.constructor", "src.math.Engine",
+                 EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "src.app.total", "src.math.add", EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.app.run", "src.factory.compute", EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.app.run", "src.math.Calculator", EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.app.run", "src.math.Calculator.add",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.app.run", "src.math.add", EdgeKind::Calls));
+  CHECK(
+      has_edge(graph, "src.app.run", "src.factory.Child.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.app.localObj", "src.app.localObj.obj.helper",
+                 EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "src.factory.Child", "src.factory.Base",
+                 EdgeKind::Inherits));
+  CHECK(has_edge(graph, "src.factory.Child.run", "src.factory.Base.run",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.factory.hoisted", "src.factory.later",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.factory.localShadow",
+                 "src.factory.localShadow.add", EdgeKind::Calls));
+
+  CHECK_FALSE(
+      has_edge(graph, "src.factory.shadowed", "src.math.add", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "src.factory.localShadow", "src.math.add",
+                       EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "src.factory.fromAlias", "src.math.Calculator",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.factory.fromAlias", "src.math.Calculator.add",
+                 EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "src.use_reexport.useAdd", "src.math.add",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.use_default.build", "src.default.Widget",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.use_default.build", "src.default.Widget.draw",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.use_default_fn.callGreet", "src.default_fn.greet",
+                 EdgeKind::Calls));
+
+  CHECK_FALSE(has_edge(graph, "src.use_cycle.useMissing", "src.cycle_a.missing",
+                       EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "src.use_ambiguous.callDup",
+                       "src.ambiguous_a.dup", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "src.use_ambiguous.callDup",
+                       "src.ambiguous_b.dup", EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "src.service.Service", "src.service.Worker",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "src.service.Service.start", "src.service.Worker.run",
+                 EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "src/barrel.js", "src/math.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "src/barrel.js", "src/factory.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "src/app.js", "src/barrel.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "src/app.js", "src/math.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "src/components/App.jsx", "src/components/Button.jsx",
+                 EdgeKind::Imports));
+
+  CHECK(has_edge(graph, "src.components.App.App",
+                 "src.components.Button.Button", EdgeKind::References));
+  CHECK(has_edge(graph, "src.components.Button.Panel.render",
+                 "src.components.Button.Button", EdgeKind::References));
+}
+
+TEST_CASE(
+    "JavaScript semantics: existing query operations work on JS and JSX") {
+  TempRepo repo("queries");
+  write_demo_repo(repo);
+
+  Graph graph = build_repo_graph(repo);
+  QueryEngine q(graph);
+
+  auto def = q.exec_query(
+      QueryRequest{.op = "find_def", .symbol = "src.components.Button.Button"});
+  REQUIRE(def["status"] == true);
+  REQUIRE(def["results"].size() == 1);
+  CHECK(def["results"][0]["file"] == "src/components/Button.jsx");
+  CHECK(def["results"][0]["kind"] == "function");
+
+  auto symbols =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^Button$"});
+  CHECK(node_names(symbols) ==
+        std::set<std::string>{"src.components.Button.Button"});
+
+  auto enclosing = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "src/app.js:9"});
+  REQUIRE(enclosing["results"]["nodes"].size() == 1);
+  CHECK(enclosing["results"]["nodes"][0]["qualified_name"] == "src.app.run");
+
+  auto summary =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "src/app.js"});
+  CHECK(summary["results"]["file"] == "src/app.js");
+  CHECK(summary["results"]["symbols"].size() == 3);
+  CHECK(summary["results"]["imports"].size() == 2);
+
+  auto imports =
+      q.exec_query(QueryRequest{.op = "find_imports", .symbol = "src/app.js"});
+  CHECK(node_names(imports) ==
+        std::set<std::string>{"src/barrel.js", "src/math.js"});
+
+  auto module_imports =
+      q.exec_query(QueryRequest{.op = "find_imports", .symbol = "src.app"});
+  CHECK(node_names(module_imports) ==
+        std::set<std::string>{"src/barrel.js", "src/math.js"});
+
+  auto module_summary =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "src.app"});
+  CHECK(module_summary["results"]["file"] == "src/app.js");
+
+  auto importers = q.exec_query(
+      QueryRequest{.op = "find_importers", .symbol = "src/math.js"});
+  auto math_importers = node_names(importers);
+  CHECK(math_importers.contains("src/barrel.js"));
+  CHECK(math_importers.contains("src/app.js"));
+  CHECK(math_importers.contains("src/reexport.js"));
+  CHECK(math_importers.contains("src/factory.js"));
+
+  auto callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "src.math.add"});
+  CHECK(callers["status"] == true);
+  CHECK(node_names(callers) ==
+        std::set<std::string>{"src.app.run", "src.app.total",
+                              "src.factory.compute", "src.math.Calculator.add",
+                              "src.use_reexport.useAdd"});
+
+  auto calc_callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "src.math.Calculator.add"});
+  CHECK(node_names(calc_callers) ==
+        std::set<std::string>{"src.app.run", "src.factory.fromAlias",
+                              "src.factory.make"});
+
+  auto base_callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "src.factory.Base.run"});
+  CHECK(node_names(base_callers) ==
+        std::set<std::string>{"src.factory.Child.run"});
+
+  auto callees =
+      q.exec_query(QueryRequest{.op = "find_callees", .symbol = "src.app.run"});
+  CHECK(node_names(callees) ==
+        std::set<std::string>{"src.factory.Child", "src.factory.Child.run",
+                              "src.factory.compute", "src.math.Calculator",
+                              "src.math.Calculator.add", "src.math.add"});
+
+  auto call_graph = q.exec_query(
+      QueryRequest{.op = "call_graph", .symbol = "src.app.run", .context = 1});
+  CHECK(call_graph["status"] == true);
+  CHECK(call_graph["results"]["nodes"].size() == 7);
+  CHECK(call_graph["results"]["edges"].size() == 6);
+
+  auto dependents = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "src.math.add", .context = 1});
+  CHECK(dependents["status"] == true);
+  CHECK(node_names(dependents) ==
+        std::set<std::string>{"src.app.run", "src.app.total",
+                              "src.factory.compute", "src.math.Calculator.add",
+                              "src.math.add", "src.use_reexport.useAdd"});
+
+  auto file_context = q.exec_query(
+      QueryRequest{.op = "file_context", .symbol = "src/components/App.jsx"});
+  CHECK(file_context["status"] == true);
+  CHECK(file_context["results"]["nodes"].size() == 1);
+  CHECK(file_context["results"]["nodes"][0]["qualified_name"] ==
+        "src.components.App.App");
+
+  auto superclasses = q.exec_query(
+      QueryRequest{.op = "find_superclasses", .symbol = "src.factory.Child"});
+  CHECK(node_names(superclasses) == std::set<std::string>{"src.factory.Base"});
+
+  auto subclasses = q.exec_query(
+      QueryRequest{.op = "find_subclasses", .symbol = "src.factory.Base"});
+  CHECK(node_names(subclasses) == std::set<std::string>{"src.factory.Child"});
+
+  auto overrides = q.exec_query(
+      QueryRequest{.op = "find_overrides", .symbol = "src.factory.Child.run"});
+  CHECK(node_names(overrides) == std::set<std::string>{"src.factory.Base.run"});
+
+  auto refs = q.exec_query(QueryRequest{
+      .op = "find_refs", .symbol = "src.components.Button.Button"});
+  CHECK(refs["results"].size() == 2);
+
+  auto most_called = q.exec_query(
+      QueryRequest{.op = "find_most_called", .symbol = "", .context = 5});
+  REQUIRE_FALSE(most_called["results"]["nodes"].empty());
+  CHECK(most_called["results"]["nodes"][0]["qualified_name"] == "src.math.add");
+  CHECK(most_called["results"]["nodes"][0]["call_count"] == 5);
+
+  auto impact = q.exec_query(QueryRequest{
+      .op = "impact_analysis", .symbol = "src.math.add", .context = 2});
+  REQUIRE(impact["status"] == true);
+  auto direct_names = node_names(impact, "direct_dependents");
+  CHECK(direct_names.contains("src.factory.compute"));
+  CHECK(direct_names.contains("src.app.total"));
+  CHECK(direct_names.contains("src.app.run"));
+  CHECK(impact["results"]["summary"]["module_importer_count"] > 0);
+
+  auto context = q.exec_query(QueryRequest{
+      .op = "symbol_context", .symbol = "src.math.add", .context = -1});
+  CHECK(context["status"] == true);
+  CHECK(context["results"]["definitions"].size() == 1);
+  CHECK(context["results"]["callers"].size() == 5);
+
+  auto decorated =
+      q.exec_query(QueryRequest{.op = "find_decorated", .symbol = "."});
+  CHECK(decorated["status"] == true);
+  CHECK(decorated["results"]["nodes"].empty());
+
+  auto overloads = q.exec_query(
+      QueryRequest{.op = "find_overloads", .symbol = "src.math.add"});
+  CHECK(overloads["status"] == true);
+  CHECK(overloads["results"]["nodes"].empty());
+}
+
+TEST_CASE(
+    "JavaScript incremental reindex refreshes semantic calls and exports") {
+  TempRepo repo("incremental");
+  repo.write("a.js", R"(export function target() {
+  return 1;
+}
+)");
+  repo.write("b.js", R"(import { target } from "./a";
+
+export function caller() {
+  return target();
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  REQUIRE(commit_snapshot(opts, update.graph, update.result).status ==
+          BuildStatus::Built);
+
+  {
+    auto graph = snapshot_load(
+        opts.qdcg_dir /
+        Manifest(opts.qdcg_dir / "manifest.json").snapshots.front());
+    CHECK(has_edge(graph, "b.caller", "a.target", EdgeKind::Calls));
+  }
+
+  repo.write("b.js", R"(import { target } from "./a";
+
+export function caller() {
+  return target() + target();
+}
+)");
+
+  auto incremental = build_incremental(opts);
+  REQUIRE(incremental.result.status == BuildStatus::Reindexed);
+  CHECK(has_edge(incremental.graph, "b.caller", "a.target", EdgeKind::Calls));
+
+  std::uint64_t call_sites = 0;
+
+  for (const Edge &edge : incremental.graph.edges) {
+    const Node *src = incremental.graph.node(edge.src);
+    const Node *dst = incremental.graph.node(edge.dst);
+
+    if (src && dst && src->qualified_name == "b.caller" &&
+        dst->qualified_name == "a.target" && edge.kind == EdgeKind::Calls)
+      ++call_sites;
+  }
+
+  CHECK(call_sites == 2);
+
+  repo.write("a.js", R"(export function renamed() {
+  return 1;
+}
+)");
+
+  auto renamed = build_incremental(opts);
+  REQUIRE(renamed.result.status == BuildStatus::Reindexed);
+  CHECK(find_node(renamed.graph, "a.renamed") != nullptr);
+  CHECK(find_node(renamed.graph, "a.target") == nullptr);
+  CHECK_FALSE(
+      has_edge(renamed.graph, "b.caller", "a.renamed", EdgeKind::Calls));
+}

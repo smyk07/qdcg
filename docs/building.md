@@ -17,6 +17,7 @@ Required for the native build:
   - nlohmann/json
   - tree-sitter
   - tree-sitter-python
+  - tree-sitter-javascript
   - Asio
   - doctest
 

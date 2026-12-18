@@ -2,7 +2,7 @@
 
 Queryable Directed Code Graph: indexes repositories and answers structural code queries for LLM agents.
 
-Supported Languages: Python
+Supported Languages: Python, JavaScript/JSX
 
 ## Install
 

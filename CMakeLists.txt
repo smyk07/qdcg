@@ -103,6 +103,17 @@ FetchContent_MakeAvailable(tree-sitter-python)
 
 set(QDCG_TS_PYTHON_DIR "${tree-sitter-python_SOURCE_DIR}")
 
+FetchContent_Declare(tree-sitter-javascript
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-javascript.git
+    GIT_TAG        v0.25.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  qdcg-no-build
+    SYSTEM
+)
+FetchContent_MakeAvailable(tree-sitter-javascript)
+
+set(QDCG_TS_JAVASCRIPT_DIR "${tree-sitter-javascript_SOURCE_DIR}")
+
 add_library(tree-sitter-python
     ${QDCG_TS_PYTHON_DIR}/src/parser.c
     ${QDCG_TS_PYTHON_DIR}/src/scanner.c
@@ -120,6 +131,28 @@ target_compile_definitions(tree-sitter-python PRIVATE
 )
 
 set_target_properties(tree-sitter-python PROPERTIES
+    C_STANDARD 11
+    POSITION_INDEPENDENT_CODE ON
+    DEFINE_SYMBOL ""
+)
+
+add_library(tree-sitter-javascript
+    ${QDCG_TS_JAVASCRIPT_DIR}/src/parser.c
+    ${QDCG_TS_JAVASCRIPT_DIR}/src/scanner.c
+)
+
+target_include_directories(tree-sitter-javascript
+    SYSTEM PRIVATE
+        ${QDCG_TS_JAVASCRIPT_DIR}/src
+    SYSTEM INTERFACE
+        ${QDCG_TS_JAVASCRIPT_DIR}/bindings/c
+)
+
+target_compile_definitions(tree-sitter-javascript PRIVATE
+    $<$<CONFIG:Debug>:TREE_SITTER_DEBUG>
+)
+
+set_target_properties(tree-sitter-javascript PROPERTIES
     C_STANDARD 11
     POSITION_INDEPENDENT_CODE ON
     DEFINE_SYMBOL ""
@@ -193,6 +226,7 @@ target_link_libraries(qdcg-core
         nlohmann_json::nlohmann_json
         tree-sitter
         tree-sitter-python
+        tree-sitter-javascript
 
     PRIVATE
         OpenSSL::Crypto
