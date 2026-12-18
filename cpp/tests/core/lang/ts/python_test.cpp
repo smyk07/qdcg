@@ -722,6 +722,7 @@ TEST_CASE("PythonTSExtractor: extract_sema resolves imports and references") {
                               "    pass\n";
   std::ofstream(app_file) << "from pkg.base import Base\n"
                              "from pkg import util\n"
+                             "from pkg import INIT_VALUE\n"
                              "import pkg.util as u\n"
                              "\n"
                              "class C(Base):\n"
@@ -1116,4 +1117,77 @@ TEST_CASE("PythonTSExtractor: resolves inferred instance and inherited calls") {
                               (edge.dst == session_get ||
                                edge.dst == session_request);
                      }));
+}
+
+TEST_CASE("PythonTSExtractor: from-import attributes submodules correctly") {
+  auto repo =
+      std::filesystem::temp_directory_path() / "qdcg-ts-import-attribution";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo / "pkg");
+
+  auto init_file = repo / "pkg" / "__init__.py";
+  auto types_file = repo / "pkg" / "_types.py";
+  auto session_file = repo / "pkg" / "sessions.py";
+
+  std::ofstream{init_file};
+  std::ofstream(types_file) << "def is_prepared():\n"
+                               "    pass\n";
+  std::ofstream(session_file) << "from . import _types as _t\n"
+                                 "from pkg import not_a_submodule\n"
+                                 "\n"
+                                 "def run():\n"
+                                 "    _t.is_prepared()\n";
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto init_syn = ex.extract_syn(init_file);
+  auto types_syn = ex.extract_syn(types_file);
+  auto session_syn = ex.extract_syn(session_file);
+
+  Graph graph;
+  std::vector<NodeId> init_ids;
+  std::vector<NodeId> types_ids;
+  std::vector<NodeId> session_ids;
+
+  const NodeId init_node =
+      add_syn_to_graph(graph, repo, init_file, init_syn, init_ids);
+  const NodeId types_node =
+      add_syn_to_graph(graph, repo, types_file, types_syn, types_ids);
+  add_syn_to_graph(graph, repo, session_file, session_syn, session_ids);
+  graph.build_indexes();
+
+  auto sema = ex.extract_sema(graph, session_file, session_syn);
+  std::filesystem::remove_all(repo);
+
+  auto has_import_at_line = [&](NodeId dst, std::uint64_t line) {
+    return std::ranges::any_of(sema.edges, [&](const lang::ts::SemaEdge &edge) {
+      return edge.src_local == kInvalidNodeId && edge.dst == dst &&
+             edge.kind == EdgeKind::Imports && edge.location.line == line;
+    });
+  };
+
+  CHECK(has_import_at_line(types_node, 1));
+  CHECK_FALSE(has_import_at_line(init_node, 1));
+  CHECK(has_import_at_line(init_node, 2));
+  CHECK_FALSE(has_import_at_line(types_node, 2));
+
+  const NodeId run_local = [&]() -> NodeId {
+    for (NodeId i = 0; i < session_syn.nodes.size(); ++i) {
+      if (session_syn.nodes[i].qualified_name == "pkg.sessions.run")
+        return i;
+    }
+    return kInvalidNodeId;
+  }();
+  const NodeId is_prepared = [&]() -> NodeId {
+    for (NodeId id : graph.find_exact("pkg._types.is_prepared")) {
+      const Node *node = graph.node(id);
+      if (node && node->kind == NodeKind::Function)
+        return id;
+    }
+    return kInvalidNodeId;
+  }();
+
+  CHECK(std::ranges::any_of(sema.edges, [&](const lang::ts::SemaEdge &edge) {
+    return edge.src_local == run_local && edge.dst == is_prepared &&
+           edge.kind == EdgeKind::Calls;
+  }));
 }

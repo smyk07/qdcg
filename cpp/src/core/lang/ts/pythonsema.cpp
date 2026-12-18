@@ -323,16 +323,21 @@ struct SemanticResolver {
             table.aliases.insert_or_assign(local, target);
         }
 
-        if (!resolved->empty())
+        const std::string submodule = !import.name.empty() && import.name != "*"
+                                          ? qualify(*resolved, import.name)
+                                          : std::string{};
+        const bool has_submodule =
+            !submodule.empty() && module_files.contains(submodule);
+        const bool base_has_symbol =
+            !import.name.empty() && import.name != "*" && !resolved->empty() &&
+            !graph.find_exact(qualify(*resolved, import.name)).empty();
+
+        if (has_submodule && !base_has_symbol) {
+          imported_modules.push_back(
+              {submodule, import.location, import.default_snippet});
+        } else if (!resolved->empty()) {
           imported_modules.push_back(
               {*resolved, import.location, import.default_snippet});
-
-        if (!import.name.empty() && import.name != "*") {
-          const std::string submodule = qualify(*resolved, import.name);
-
-          if (module_files.contains(submodule))
-            imported_modules.push_back(
-                {submodule, import.location, import.default_snippet});
         }
       } else {
         const std::string local =
