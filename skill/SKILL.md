@@ -39,7 +39,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
 qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
-qdcg query impact_analysis pkg.mod.func -c 3 --filter '{targets,summary,direct: direct_dependents[].{qualified_name,file,line},files: affected_files}'
+qdcg query impact_analysis pkg.mod.func -c 3 --filter '{targets,summary,direct: direct_dependents[].{qualified_name,file,line},files: affected_files,module_importers}'
 qdcg query file_summary pkg/mod.py --filter '{file,symbols: [symbols[].{name,qualified_name,line,end_line}]}'
 qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
 ```
@@ -144,5 +144,5 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 - `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` = dependent, `dst` = dependency.
 - Receiver-type inference covers local assignments, `with ... as`, return annotations, inherited methods, simple aliases, and unique subclass overrides; complex dynamic dispatch can still be missed.
 - `find_most_called` counts static call sites, ignores direct self-recursion, reports `call_count`/`caller_count`; `find_decorated` matches names without `@` and includes raw `args` in `decorators`.
-- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths (including `src/`), with unambiguous suffix fallback. Re-export chains through `__init__.py` are not followed.
+- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths (including `src/`), with unambiguous suffix fallback. Re-export chains through `__init__.py` are not followed as symbol calls; `impact_analysis.module_importers` reports file-level importers separately.
 - Queries reflect the last explicit `qdcg index`; run it again after editing source. If a symbol seems missing, try its full qualified name or inspect the file before assuming absence.

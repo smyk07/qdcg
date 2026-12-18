@@ -5,10 +5,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace qdcg::core::queries {
@@ -21,6 +24,11 @@ struct FileImpact {
   std::uint64_t count = 0;
   std::int64_t max_depth = 0;
   std::set<std::string> kinds;
+};
+
+struct ModuleImporter {
+  std::string file;
+  std::int64_t depth = 0;
 };
 
 nlohmann::ordered_json
@@ -191,26 +199,100 @@ nlohmann::ordered_json impact_analysis(const Graph &graph,
     edge_kinds[kind] = count;
 
   const std::int64_t depth = query.context == 0 ? kDefaultDepth : query.context;
+
+  std::unordered_map<std::string, FileId> files_by_path;
+  files_by_path.reserve(graph.files.size());
+  for (const FileRecord &file : graph.files)
+    files_by_path.emplace(file.path, file.id);
+
+  std::deque<std::pair<NodeId, std::int64_t>> importer_queue;
+  std::unordered_set<NodeId> importer_visited;
+
+  for (const auto &target : targets) {
+    const std::string path = target.value("file", std::string{});
+    auto it = files_by_path.find(path);
+
+    if (it == files_by_path.end())
+      continue;
+
+    if (importer_visited.insert(it->second).second)
+      importer_queue.emplace_back(it->second, 0);
+  }
+
+  std::vector<ModuleImporter> module_importers;
+
+  while (!importer_queue.empty()) {
+    auto [current, current_depth] = importer_queue.front();
+    importer_queue.pop_front();
+
+    if (current_depth >= depth)
+      continue;
+
+    for (EdgeId eid : graph.in_edges(current)) {
+      const Edge &edge = graph.edges[eid];
+
+      if (edge.kind != EdgeKind::Imports)
+        continue;
+
+      const Node *src_node = graph.node(edge.src);
+
+      if (!src_node || src_node->kind != NodeKind::File)
+        continue;
+
+      const FileRecord *src_file = graph.file(src_node->file_id);
+
+      if (!src_file)
+        continue;
+
+      if (!importer_visited.insert(src_node->id).second)
+        continue;
+
+      module_importers.push_back(
+          ModuleImporter{.file = src_file->path, .depth = current_depth + 1});
+      importer_queue.emplace_back(src_node->id, current_depth + 1);
+    }
+  }
+
+  std::sort(module_importers.begin(), module_importers.end(),
+            [](const ModuleImporter &a, const ModuleImporter &b) {
+              if (a.depth != b.depth)
+                return a.depth < b.depth;
+              return a.file < b.file;
+            });
+
+  nlohmann::ordered_json module_importers_json =
+      nlohmann::ordered_json::array();
+  for (const auto &importer : module_importers) {
+    module_importers_json.push_back({
+        {"file", importer.file},
+        {"depth", importer.depth},
+    });
+  }
+
   const auto direct_count = direct.size();
   const auto transitive_count = transitive.size();
   const auto file_count = file_impacts.size();
+  const auto module_importer_count = module_importers_json.size();
 
   return make_success_response(
-      "impact_analysis", nlohmann::ordered_json{
-                             {"symbol", query.symbol},
-                             {"depth", depth},
-                             {"targets", std::move(targets)},
-                             {"direct_dependents", std::move(direct)},
-                             {"transitive_dependents", std::move(transitive)},
-                             {"affected_files", std::move(affected_files)},
-                             {"summary",
-                              {
-                                  {"direct_count", direct_count},
-                                  {"transitive_count", transitive_count},
-                                  {"file_count", file_count},
-                                  {"edge_kinds", std::move(edge_kinds)},
-                              }},
-                         });
+      "impact_analysis",
+      nlohmann::ordered_json{
+          {"symbol", query.symbol},
+          {"depth", depth},
+          {"targets", std::move(targets)},
+          {"direct_dependents", std::move(direct)},
+          {"transitive_dependents", std::move(transitive)},
+          {"affected_files", std::move(affected_files)},
+          {"module_importers", std::move(module_importers_json)},
+          {"summary",
+           {
+               {"direct_count", direct_count},
+               {"transitive_count", transitive_count},
+               {"file_count", file_count},
+               {"module_importer_count", module_importer_count},
+               {"edge_kinds", std::move(edge_kinds)},
+           }},
+      });
 }
 
 } // namespace qdcg::core::queries

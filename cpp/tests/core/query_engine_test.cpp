@@ -2769,8 +2769,15 @@ TEST_CASE("impact_analysis: summarizes direct and transitive dependents") {
   CHECK(results["summary"]["direct_count"] == 2);
   CHECK(results["summary"]["transitive_count"] == 1);
   CHECK(results["summary"]["file_count"] == 2);
+  CHECK(results["summary"]["module_importer_count"] == 2);
   CHECK(results["summary"]["edge_kinds"]["calls"] == 2);
   CHECK(results["summary"]["edge_kinds"]["references"] == 1);
+
+  REQUIRE(results["module_importers"].size() == 2);
+  CHECK(results["module_importers"][0]["file"] == "b.py");
+  CHECK(results["module_importers"][0]["depth"] == 1);
+  CHECK(results["module_importers"][1]["file"] == "c.py");
+  CHECK(results["module_importers"][1]["depth"] == 2);
 
   auto shallow = q.exec_query(QueryRequest{
       .op = "impact_analysis", .symbol = "a.target", .context = 1});
@@ -2778,6 +2785,10 @@ TEST_CASE("impact_analysis: summarizes direct and transitive dependents") {
   CHECK(shallow["results"]["transitive_dependents"].empty());
   CHECK(shallow["results"]["affected_files"].size() == 1);
   CHECK(shallow["results"]["summary"]["edge_kinds"]["calls"] == 1);
+  REQUIRE(shallow["results"]["module_importers"].size() == 1);
+  CHECK(shallow["results"]["module_importers"][0]["file"] == "b.py");
+  CHECK(shallow["results"]["module_importers"][0]["depth"] == 1);
+  CHECK(shallow["results"]["summary"]["module_importer_count"] == 1);
 
   auto file_report = q.exec_query(
       QueryRequest{.op = "impact_analysis", .symbol = "a.py", .context = 2});
@@ -2789,6 +2800,9 @@ TEST_CASE("impact_analysis: summarizes direct and transitive dependents") {
   REQUIRE(file_report["results"]["transitive_dependents"].size() == 1);
   CHECK(file_report["results"]["transitive_dependents"][0]["qualified_name"] ==
         "c.py");
+  REQUIRE(file_report["results"]["module_importers"].size() == 2);
+  CHECK(file_report["results"]["module_importers"][0]["file"] == "b.py");
+  CHECK(file_report["results"]["module_importers"][1]["file"] == "c.py");
 
   auto unknown =
       q.exec_query(QueryRequest{.op = "impact_analysis", .symbol = "missing"});
@@ -2798,9 +2812,11 @@ TEST_CASE("impact_analysis: summarizes direct and transitive dependents") {
   CHECK(unknown["results"]["direct_dependents"].empty());
   CHECK(unknown["results"]["transitive_dependents"].empty());
   CHECK(unknown["results"]["affected_files"].empty());
+  CHECK(unknown["results"]["module_importers"].empty());
   CHECK(unknown["results"]["summary"]["direct_count"] == 0);
   CHECK(unknown["results"]["summary"]["transitive_count"] == 0);
   CHECK(unknown["results"]["summary"]["file_count"] == 0);
+  CHECK(unknown["results"]["summary"]["module_importer_count"] == 0);
   CHECK(unknown["results"]["summary"]["edge_kinds"].empty());
 
   auto negative = q.exec_query(QueryRequest{

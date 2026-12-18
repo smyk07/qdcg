@@ -206,9 +206,10 @@ Built on `find_dependents`: `context` is max depth (`0` defaults to `3`; negativ
 - `targets`: depth-0 seed nodes (`file`, `line`, `end_line`, `name`, `qualified_name`, `kind`)
 - `direct_dependents` / `transitive_dependents`: each includes `depth` and `relations`: `[{kind, line, column, to}]`, where `to` is the dependency's qualified name
 - `affected_files`: `[{file, count, max_depth, kinds}]` aggregated from dependent files only
-- `summary`: `{direct_count, transitive_count, file_count, edge_kinds}`
+- `module_importers`: `[{file, depth}]`, file-level reverse `Imports` traversal from the target definition file(s) up to the same depth limit (labeled separately because it is module-level, not symbol-level, impact)
+- `summary`: `{direct_count, transitive_count, file_count, module_importer_count, edge_kinds}`
 
-The same static dependency semantics and limitations as `find_dependents` apply; symbol seeds do not automatically add module importers. Use `--filter` to keep large reports compact, e.g. `--filter '{direct_dependents,affected_files,summary}'`.
+The same static dependency semantics and limitations as `find_dependents` apply. `module_importers` surfaces package-level consumers even when public re-export aliases are not resolved as symbol calls. Use `--filter` to keep large reports compact, e.g. `--filter '{direct_dependents,affected_files,module_importers,summary}'`.
 
 ## `file_context`
 
