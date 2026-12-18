@@ -69,7 +69,7 @@ def add_worker_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--worker-bin",
         type=Path,
-        default=default_worker_path(),
+        default=None,
         help="path to qdcg-worker",
     )
 
@@ -126,8 +126,12 @@ def run_list_queries() -> int:
 
 
 def run_worker_op(args: argparse.Namespace) -> int:
+    worker_bin = args.worker_bin
+    if worker_bin is None:
+        worker_bin = default_worker_path()
+
     ipc = IPC(
-        worker_bin=args.worker_bin,
+        worker_bin=worker_bin,
         project_dir=args.repo,
         idle_timeout=args.idle_timeout,
         start_timeout=args.start_timeout,
@@ -154,6 +158,39 @@ def run_worker_op(args: argparse.Namespace) -> int:
     return 0 if response.get("status") else 1
 
 
+def skill_source_path() -> Path:
+    bundled = Path(__file__).resolve().parent / "skill" / "SKILL.md"
+    if bundled.is_file():
+        return bundled
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dev = repo_root / "skill" / "SKILL.md"
+    if dev.is_file():
+        return dev
+
+    return bundled
+
+
+def install_skill(repo: Path) -> int:
+    source = skill_source_path()
+
+    if not source.is_file():
+        print(f"qdcg: bundled skill not found: {source}", file=sys.stderr)
+        return 1
+
+    destination = repo / ".agents" / "skills" / "qdcg" / "SKILL.md"
+
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    except OSError as exc:
+        print(f"qdcg: could not install skill: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"qdcg: installed skill at {destination}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -167,6 +204,21 @@ def main(argv: list[str] | None = None) -> int:
         "--list-queries",
         action="store_true",
         help="list available query operations and exit",
+    )
+
+    parser.add_argument(
+        "--install-skill",
+        action="store_true",
+        help="copy the bundled qdcg skill to <repo>/.agents/skills/qdcg/SKILL.md and exit",
+    )
+
+    parser.add_argument(
+        "--repo",
+        dest="skill_repo",
+        type=Path,
+        metavar="PATH",
+        default=Path("."),
+        help="repository root for --install-skill (default: .)",
     )
 
     subparsers = parser.add_subparsers(dest="command")
@@ -239,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_queries:
         return run_list_queries()
+
+    if args.install_skill:
+        return install_skill(args.skill_repo)
 
     if args.command is None:
         parser.error("the following arguments are required: command")

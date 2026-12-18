@@ -18,6 +18,7 @@ Commands:
 | `status`               | Show worker status and request count.        |
 | `shutdown`             | Stop the project worker.                     |
 | `--list-queries`       | List available query operations and exit.    |
+| `--install-skill`      | Install the bundled skill for a project.     |
 
 `--list-queries` is a top-level option and does not require a command or repository.
 
@@ -51,6 +52,16 @@ Arguments:
   For `call_graph`, `context` sets traversal depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
 
 See [Query reference](queries.md) for every operation.
+
+## `qdcg --install-skill`
+
+Copies the skill bundled with the installed package to a repository's agent skills directory:
+
+```bash
+qdcg --install-skill --repo /path/to/repo
+```
+
+Installs to `<repo>/.agents/skills/qdcg/SKILL.md`. The repository defaults to the current directory, and an existing destination file is overwritten.
 
 ## Worker lifecycle
 
