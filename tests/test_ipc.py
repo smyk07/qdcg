@@ -210,6 +210,17 @@ class IPCTest(unittest.TestCase):
         self.assertEqual(len(loaded["results"]), 1)
         self.assertEqual(loaded["results"][0]["qualified_name"], "app.second")
 
+    def test_query_error_propagates(self) -> None:
+        project = self.project("query-error")
+        client = self.client(project)
+
+        response = client.request(
+            "query", qop="find_enclosing_symbol", symbol="bad-location", context=0
+        )
+
+        self.assertFalse(response["status"])
+        self.assertIn("expected <path>:<line>", response["error"])
+
     def test_idle_timeout_removes_endpoint(self) -> None:
         project = self.project("idle")
         client = self.client(project, idle_timeout=1)

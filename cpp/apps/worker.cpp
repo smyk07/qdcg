@@ -246,7 +246,15 @@ public:
       };
 
       auto res = qdcg::core::QueryEngine(*graph).exec_query(req);
-      body["results"] = res["results"];
+
+      if (res.value("status", false)) {
+        body["results"] = res["results"];
+      } else {
+        body = {
+            {"status", false},
+            {"error", res.value("error", std::string{"query failed"})},
+        };
+      }
     }
 
     else {
