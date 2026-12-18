@@ -37,7 +37,7 @@ The repository root defaults to the current directory. Graph state is stored und
 Runs a query operation against a repository.
 
 ```bash
-qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--worker-bin PATH]
+qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR] [--worker-bin PATH]
 ```
 
 Arguments:
@@ -49,11 +49,33 @@ Arguments:
   - `0` returns only the matching line
   - positive values add surrounding lines
 
-  For `call_graph`, `context` sets traversal depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
+  For `call_graph`, `context` sets traversal depth. For `find_dependents`, it sets max dependency depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).
+- `--filter EXPR`: filter/select parts of `results` before printing. The outer response envelope (`status`, `error`, `id`, `format_version`) is preserved, and error responses bypass filtering.
 
 Queries read the graph currently loaded by the worker; they do not scan or reindex the repository. If no snapshot exists yet, run `qdcg index --repo PATH` first. The worker loads the latest snapshot during startup, and `qdcg index` updates the loaded graph immediately.
 
 See [Query reference](queries.md) for every operation.
+
+## Output filtering
+
+`--filter` on `qdcg query` applies a small selector to the query's `results` payload before JSON is printed to stdout. Filter expressions support:
+
+- dotted field access: `nodes`, `nodes[].qualified_name`, `edges[].line`
+- array traversal with `[]`: `[].qualified_name`
+- object projection: `nodes[].{file,line,name,qualified_name}`, `{nodes,edges}`
+- top-level array projection: `[].{file,line,qualified_name}`
+
+Examples:
+
+```bash
+qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter 'nodes[].{qualified_name,depth}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter 'edges[].{src,dst,kind,line}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes,edges}'
+qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
+```
+
+Projection omits fields that are absent from an object. Missing path components, invalid filter syntax, or applying `nodes` to a non-object payload print an error and exit nonzero. Filtering happens in the Python CLI; it is not sent to the worker and does not change query/index behavior. With no `--filter`, output is unchanged raw JSON.
 
 ## `qdcg --install-skill`
 

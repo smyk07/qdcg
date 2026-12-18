@@ -5,142 +5,50 @@ description: Query Python repositories structurally with the qdcg CLI for defini
 
 # QDCG Code Graph Queries
 
-Use `qdcg` for structural questions about a Python codebase: where a symbol is defined, who calls or references it, what it calls, imports/inheritance, decorated symbols, file outlines, and change impact. Fall back to grep or direct file reads for literal text, comments, strings, dynamic runtime behavior, or unresolved/external code.
+Use `qdcg` for structural questions about a Python codebase: definitions, callers/callees, references, call graphs, imports, inheritance, decorators, file outlines, and impact. Use grep/reads for literal text, comments, strings, dynamic runtime behavior, or unresolved/external code.
 
 ## Prerequisites
 
-- `qdcg` must be available on `PATH` (Python 3.13+ package).
-- Run commands from the repository root or pass `--repo PATH`.
-- Workspace state is stored under `<repo>/.qdcg/`.
-
-Queries use the snapshot loaded by the per-project worker. Run `qdcg index --repo .` before the first query if `<repo>/.qdcg/` has no snapshot, and again after source changes. Queries read the cached in-memory graph and do not rescan or rebuild it.
+- `qdcg` must be on `PATH`; run from the repo root or pass `--repo PATH`.
+- State lives in `<repo>/.qdcg/`.
+- Run `qdcg index --repo .` before the first query if no snapshot exists, and again after source changes. Queries use the worker's cached graph and do not rescan/reindex.
+- `qdcg index` updates the running worker; no restart is needed. If stale after upgrading/reinstalling, run `qdcg shutdown --repo .` then `qdcg index --repo .`.
 
 ```bash
 qdcg index --repo .
 qdcg --list-queries
 ```
 
-`qdcg index` updates the running worker's graph, so no worker restart is needed after reindexing. If queries behave stale after upgrading/reinstalling `qdcg`, restart the worker, then index again:
-
-```bash
-qdcg shutdown --repo .
-qdcg index --repo .
-```
-
 ## Command Shape
 
 ```bash
-qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
+qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
 ```
 
-- Output is JSON. Successful responses have `"status": true` and `"results"`; errors have `"status": false` and `"error"`.
-- File arguments use repo-relative filesystem paths, e.g. `src/requests/models.py`.
-- Symbol nodes include `file`, `name`, `line`, `end_line`, `qualified_name`, `kind`, `visibility`, `modifiers`, and `decorators`; definition/file-outline payloads also retain `start_line`.
-- Qualified symbol names use the **repo-relative directory path** with dots, not the importable Python package name. Include every directory between the repo root and the file; do not strip `src/` or other layout directories.
-- `-c` / `--context` meaning depends on the query:
-  - Snippet queries (`find_def`, `find_refs`, `symbol_context`, `find_enclosing_symbol`): `-1` disables snippets, `0` returns stored snippet, positive adds surrounding lines.
-  - `call_graph`, `find_dependents`: traversal depth (`0` uses default `3`).
-  - `find_most_called`: top N (`0` uses default `10`).
-  - Ignored by other queries.
+- Output is JSON: `{"format_version":1,"id":1,"status":true,"results":...}`. Errors use `{"status":false,"error":"..."}`; worker responses have no query-level `op`.
+- File arguments are repo-relative paths (`src/requests/models.py`).
+- Qualified names follow repo-relative directories with dots, including `src/` if present. Unambiguous suffix queries like `requests.api.request` also resolve, but prefer the full prefix when multiple roots could match.
+  - `src/requests/sessions.py` + `Session.request` → `src.requests.sessions.Session.request`
+  - `src/requests/__init__.py` + top-level `name` → `src.requests.name`
+  - `tests/test_requests.py` + `test_name` → `tests.test_requests.test_name`
+- `-c` / `--context`: snippet lines for `find_def`/`find_refs`/`symbol_context`/`find_enclosing_symbol` (`-1` off, `0` stored snippet, `>0` expand); depth for `call_graph`/`find_dependents` (`0` → 3); top N for `find_most_called` (`0` → 10).
+- `--filter EXPR` filters `results` in the Python CLI before printing; envelope and errors are preserved. Syntax: fields, `[]`, and projections `{a,b}`; e.g. `nodes[].{file,line,qualified_name}`, `edges[].{src,dst,kind,line}`, `{nodes,edges}`, `[].qualified_name`. Projection omits missing fields; missing path/invalid syntax exits nonzero.
 
-### Qualified-name formatting by directory
-
-qdcg builds qualified names from the path relative to the repository root:
-
-| File path | Symbol | qdcg qualified name |
-| --- | --- | --- |
-| `api.py` | `request` | `api.request` |
-| `requests/api.py` | `request` | `requests.api.request` |
-| `src/requests/api.py` | `request` | `src.requests.api.request` |
-| `src/requests/sessions.py` | `Session.request` | `src.requests.sessions.Session.request` |
-| `src/requests/_types.py` | `is_prepared` | `src.requests._types.is_prepared` |
-| `src/requests/__init__.py` | top-level `name` | `src.requests.name` (directory prefix only; no `.__init__`) |
-| `tests/test_requests.py` | `test_name` | `tests.test_requests.test_name` |
-
-Only include directories that exist in the repository path. For example, in a `src/`-layout repo, qdcg stores `src.requests.api.request`; querying `requests.api.request` also resolves via an unambiguous suffix fallback. Prefer the full repo-relative prefix when duplicate package paths could exist. For a flat repo, `requests/api.py` becomes `requests.api.request`.
-
-If the exact prefix is unknown, discover it before guessing:
+## Output Filtering
 
 ```bash
-# Find the actual qualified name by symbol name
-qdcg query find_symbols '^request$'
-
-# Or inspect the file's symbols and line ranges
-qdcg query file_summary src/requests/api.py
-
-# Then query using the repo-relative directory prefix
-qdcg query find_def src.requests.api.request
+qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter 'nodes[].{qualified_name,depth}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter 'edges[].{src,dst,kind,line}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes,edges}'
+qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
 ```
+
+Filtering is display-only: it is not sent to the worker and does not reduce index/IPC work.
 
 ## Response Shapes
 
-`qdcg` prints a worker envelope; query payloads live under `results`:
-
-```json
-{
-  "format_version": 1,
-  "id": 1,
-  "status": true,
-  "results": {}
-}
-```
-
-Errors use `{"status": false, "error": "..."}`. The worker response does not include the query-level `op` field.
-
-### Array payloads
-
-`find_def` returns `results` as an array of definitions:
-
-```json
-{
-  "file": "pkg/mod.py",
-  "name": "func",
-  "line": 10,
-  "start_line": 10,
-  "end_line": 20,
-  "kind": "function",
-  "qualified_name": "pkg.mod.func",
-  "visibility": "unknown",
-  "modifiers": [],
-  "decorators": [{"name": "app.get", "args": "\"/\"", "line": 9}],
-  "snippet": "..."
-}
-```
-
-`snippet` is optional depending on `--context`.
-
-`find_refs` returns `results` as an array grouped by file:
-
-```json
-[
-  {
-    "file": "pkg/caller.py",
-    "references": [
-      {"line": 42, "kind": "calls", "snippet": "..."}
-    ]
-  }
-]
-```
-
-`references[].snippet` is optional. `find_refs` returns only semantic `calls`, `references`, `imports`, and `inherits` edges; structural `contains`/`defines` edges are excluded.
-
-### Node-list payloads
-
-Most queries return `results.nodes`. Symbol nodes use `file`, `line`, `name`, `qualified_name`, `kind`, `visibility`, `modifiers`, and `decorators`. Query-specific fields and payloads:
-
-| Query | Payload / extra fields |
-| --- | --- |
-| `find_symbols`, `find_decorated` | `results.nodes`; includes `line` and `end_line` |
-| `find_enclosing_symbol` | `results.nodes`; includes `file`, `line`, `start_line`, `end_line`, optional `snippet` |
-| `find_most_called` | `results.nodes`; adds `call_count`, `caller_count` |
-| `find_callers`, `find_callees` | `results.nodes`; adds optional `call_sites: [{line, column}]` |
-| `find_imports`, `find_importers` | `results.nodes`; `kind: "file"`, optional `import_lines`; no `decorators` |
-| `find_superclasses`, `find_subclasses` | `results.nodes`; adds optional `base_lines` |
-| `find_overloads` | `results.nodes`; adds `role` (`overload` or `implementation`) |
-| `find_overrides` | `results.nodes`; no extra fields |
-| `file_context` | `results.nodes`; `file`, `line`, `start_line`, `end_line`, `name`, `qualified_name`, `kind`, visibility/modifiers/decorators |
-
-Example `find_symbols` node:
+All query payloads are under `results`. Common symbol fields: `file`, `name`, `line`, `end_line`, `qualified_name`, `kind`, `visibility`, `modifiers`, `decorators`; definition/file-outline results also retain `start_line`.
 
 ```json
 {
@@ -156,206 +64,83 @@ Example `find_symbols` node:
 }
 ```
 
-### Graph payloads
-
-`call_graph` and `find_dependents` return `results.nodes` and `results.edges`:
-
-```json
-{
-  "nodes": [
-    {
-      "id": 0,
-      "file": "pkg/mod.py",
-      "line": 10,
-      "end_line": 20,
-      "name": "func",
-      "qualified_name": "pkg.mod.func",
-      "kind": "function",
-      "visibility": "unknown",
-      "modifiers": [],
-      "decorators": [],
-      "depth": 0
-    }
-  ],
-  "edges": [
-    {"src": 1, "dst": 0, "kind": "calls", "line": 42, "column": 8}
-  ]
-}
-```
-
-`find_dependents` includes `depth` on nodes; `call_graph` omits `depth`. Edge `src`/`dst` are node JSON IDs, not graph node IDs.
-
-### File summary payload
-
-`file_summary` returns `results` as an object:
-
-```json
-{
-  "file": "pkg/mod.py",
-  "name": "mod.py",
-  "line_count": 120,
-  "imports": [{"file": "pkg/other.py", "import_lines": [1]}],
-  "symbols": [
-    {
-      "file": "pkg/mod.py",
-      "line": 10,
-      "start_line": 10,
-      "end_line": 20,
-      "name": "func",
-      "qualified_name": "pkg.mod.func",
-      "kind": "function",
-      "visibility": "unknown",
-      "modifiers": [],
-      "decorators": []
-    }
-  ]
-}
-```
-
-### Symbol context payload
-
-`symbol_context` returns `results` as an object with query-specific arrays:
-
-```json
-{
-  "symbol": "pkg.mod.func",
-  "definitions": [],
-  "references": [],
-  "callers": [],
-  "callees": [],
-  "imports": [],
-  "importers": [],
-  "superclasses": [],
-  "subclasses": [],
-  "overrides": [],
-  "overloads": []
-}
-```
-
-`definitions` uses the `find_def` shape; `callers`/`callees`/hierarchy/`overrides`/`overloads` use node-list shapes; `imports`/`importers` use file-node shapes; `references` uses the `find_refs` shape.
+| Query                                  | `results` payload                                                                                                                                           |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `find_def`                             | Array: `{file,name,line,start_line,end_line,kind,qualified_name,visibility,modifiers,decorators,snippet?}`                                                  |
+| `find_refs`                            | Array: `{file,references:[{line,kind,snippet?}]}`; semantic edges only                                                                                      |
+| `find_symbols`, `find_decorated`       | `nodes`: symbol fields                                                                                                                                      |
+| `find_enclosing_symbol`                | `nodes`: `{file,line,start_line,end_line,name,qualified_name,kind,visibility,modifiers,decorators,snippet?}`                                                |
+| `find_most_called`                     | `nodes`: symbol fields + `call_count`, `caller_count`                                                                                                       |
+| `find_callers`, `find_callees`         | `nodes`: symbol fields + optional `call_sites:[{line,column}]`                                                                                              |
+| `find_imports`, `find_importers`       | `nodes`: `{file,name,qualified_name,kind:"file",visibility,modifiers,import_lines?}` (no decorators)                                                        |
+| `find_superclasses`, `find_subclasses` | `nodes`: symbol fields + optional `base_lines`                                                                                                              |
+| `find_overloads`                       | `nodes`: symbol fields + `role` (`overload`/`implementation`)                                                                                               |
+| `find_overrides`                       | `nodes`: symbol fields                                                                                                                                      |
+| `file_context`                         | `nodes`: `{file,line,start_line,end_line,name,qualified_name,kind,visibility,modifiers,decorators}`                                                         |
+| `call_graph`, `find_dependents`        | `{nodes:[node+id],edges:[{src,dst,kind,line,column}]}`; `find_dependents` adds `depth`; edge `src` is dependent, `dst` is dependency; ids are JSON node ids |
+| `file_summary`                         | `{file,name,line_count,imports:[{file,import_lines}],symbols:[symbol fields]}`                                                                              |
+| `symbol_context`                       | `{symbol,definitions,references,callers,callees,imports,importers,superclasses,subclasses,overrides,overloads}`                                             |
 
 ## Choose the Query
 
-| Goal                                          | Query                                                   |
-| --------------------------------------------- | ------------------------------------------------------- |
-| Locate a definition                           | `find_def <qualified-or-symbol>`                        |
-| Search symbols by name regex                  | `find_symbols '<regex>'`                                |
-| Find symbols by decorator regex               | `find_decorated '<regex>'`                              |
-| Outline a file                                | `file_summary <file-or-module>`                         |
-| List all nodes in a file                      | `file_context <file>`                                   |
-| Find symbol containing file line              | `find_enclosing_symbol <path>:<line>`                   |
-| Incoming references/calls/imports/inheritance | `find_refs <symbol>`                                    |
-| Direct callers                                | `find_callers <symbol>`                                 |
-| Direct callees                                | `find_callees <symbol>`                                 |
-| Transitive outgoing calls                     | `call_graph <symbol> -c <depth>`                        |
-| Transitive incoming dependents                | `find_dependents <symbol-or-file> -c <depth>`           |
-| Files importing a module/file                 | `find_importers <file-or-module>`                       |
-| Files imported by a module/file               | `find_imports <file-or-module>`                         |
-| Direct superclasses / subclasses              | `find_superclasses <class>` / `find_subclasses <class>` |
-| Overload declarations/implementation          | `find_overloads <qualified-name>`                       |
-| Ancestor methods overridden                   | `find_overrides <class.method>`                         |
-| Most-called symbols                           | `find_most_called <scope-or-""> -c <N>`                 |
-| Compact symbol bundle                         | `symbol_context <symbol> -c <context>`                  |
+| Goal                            | Query                                                               |
+| ------------------------------- | ------------------------------------------------------------------- |
+| Locate definition               | `find_def <qualified-or-symbol>`                                    |
+| Search symbols by name regex    | `find_symbols '<regex>'`                                            |
+| Find symbols by decorator regex | `find_decorated '<regex>'`                                          |
+| Outline file                    | `file_summary <file-or-module>`                                     |
+| List all nodes in file          | `file_context <file>`                                               |
+| Symbol at file line             | `find_enclosing_symbol <path>:<line>`                               |
+| Incoming semantic edges         | `find_refs <symbol>`                                                |
+| Direct callers / callees        | `find_callers <symbol>` / `find_callees <symbol>`                   |
+| Outgoing call graph             | `call_graph <symbol> -c <depth>`                                    |
+| Reverse dependency impact       | `find_dependents <symbol-or-file> -c <depth>`                       |
+| Importers / imports             | `find_importers <file-or-module>` / `find_imports <file-or-module>` |
+| Direct hierarchy                | `find_superclasses <class>` / `find_subclasses <class>`             |
+| Overloads / overrides           | `find_overloads <qualified-name>` / `find_overrides <class.method>` |
+| Call hotspots                   | `find_most_called <scope-or-""> -c <N>`                             |
+| Compact context bundle          | `symbol_context <symbol> -c <context>`                              |
 
 ## Examples
 
-### Definitions and discovery
-
 ```bash
-# Definition with surrounding source context
 qdcg query find_def src.requests.models.Request -c 2
-
-# Find candidate symbols by name regex
 qdcg query find_symbols '^handle_.*'
-
-# Find FastAPI-style routes by decorator name
-qdcg query find_decorated '^app\.(get|post|put|delete)$'
-
-# Resolve an error location to its enclosing symbol
+qdcg query find_decorated '^app\.(get|post)$'
 qdcg query find_enclosing_symbol src/requests/models.py:420 -c 2
-```
-
-### References, calls, and impact
-
-```bash
-# Incoming references, calls, imports, and inheritance edges
 qdcg query find_refs src.requests.models.Request
-
-# Direct callers and callees
 qdcg query find_callers src.requests.models.Request
 qdcg query find_callees src.requests.sessions.Session.request
-
-# Transitive call graph and reverse dependents
 qdcg query call_graph src.requests.sessions.Session.request -c 2
 qdcg query find_dependents src.requests.models.Request -c 2
-
-# Rank global or scoped call hotspots
 qdcg query find_most_called "" -c 10
 qdcg query find_most_called ./src/requests -c 10
-```
-
-### Files, outlines, and imports
-
-```bash
-# Top-level outline of a file or module
-qdcg query file_summary src/requests/models.py
-
-# All extracted nodes in a file
-qdcg query file_context src/requests/models.py
-
-# Internal imports and importers
 qdcg query find_imports src/requests/sessions.py
 qdcg query find_importers src/requests/models.py
-```
-
-### Inheritance and overloads
-
-```bash
-# Direct class hierarchy neighbors
 qdcg query find_superclasses src.requests.sessions.Session
 qdcg query find_subclasses pkg.module.BaseClass
-
-# Overload declarations/implementation and overridden ancestor methods
 qdcg query find_overloads pkg.module.overloaded_function
 qdcg query find_overrides pkg.module.Child.method
-```
-
-### Context bundle
-
-```bash
-# Definitions, references, callers/callees, imports, inheritance, overrides, overloads
+qdcg query file_context src/requests/models.py
+qdcg query file_summary src/requests/models.py
 qdcg query symbol_context src.requests.sessions.Session -c 0
 ```
 
-## Recommended Workflow
+## Workflow
 
-1. Start from a file/line or symbol name:
-   - file/line → `find_enclosing_symbol <path>:<line>`
-   - file/name → `file_summary <file>` or `find_symbols '<regex>'`
-2. Resolve exact identity with `find_def` or `find_symbols`.
-3. Trace relationships with `find_callers` / `find_callees`, then expand with `call_graph` or `find_dependents`.
-4. Use `symbol_context` when you need definitions, neighbors, and imports in one response.
-5. Keep output focused: prefer `-c -1` for metadata-only snippets, small depth values, and scoped `find_most_called` paths instead of whole-repo scans.
-
-### Avoid over-querying
-
-- **Start broad, not narrow:** use `file_summary` to orient in a file and `symbol_context` for a starting symbol before running many small guesses.
-- **Prefer fewer, targeted queries:** resolve the exact qualified name first, then query callers/callees/dependents once with a sensible depth. Avoid loops of exploratory queries over many candidate names.
-- **If a query returns empty:** inspect the file with `file_summary` / `file_context` or resolve the symbol with `find_symbols`, then retry with the correct qualified name instead of trying multiple name variants blindly.
-- **Do not probe aliases or inherited names blindly:** `agg = aggregate` or inherited `GroupByApply.agg` may resolve through inferred bindings/inheritance, but unnamed or dynamic aliases may not. Confirm the resolved target with `find_def`/`find_symbols`.
-- **Verify impact in source when dynamic dispatch is involved:** static `find_callers` / `find_dependents` can miss instance calls whose receiver type is unknown or include imperfect matches. Spot-check key callers/dependents in the source files before finalizing conclusions.
-- **Stop querying once you have enough evidence:** read the relevant source spans and synthesize the answer rather than executing another round of structural queries.
+1. Start with `file_summary`, `symbol_context`, or `find_enclosing_symbol`/`find_symbols`.
+2. Resolve exact identity with `find_def` or `find_symbols`; if a query is empty, inspect the file/symbols rather than trying many name variants.
+3. Trace relationships once with `find_callers`/`find_callees`, then expand via `call_graph`/`find_dependents`.
+4. Use `-c -1` for metadata-only snippets and `--filter` to keep output compact (preserve identity fields needed for follow-ups).
+5. Verify callers/dependents in source when dynamic dispatch is possible; stop querying once enough evidence exists.
+6. Avoid blindly probing aliases/inherited names; confirm resolved targets first. Fewer targeted queries beat exhaustive query loops.
 
 ## Limitations and Gotchas
 
-- Python is the supported language for symbols and semantic edges. JavaScript files appear as file nodes only.
-- Semantic edges cover resolved repository-internal symbols only; external/stdlib calls and imports are omitted.
-- `find_most_called` counts static call sites, ignores direct self-recursion, and reports both `call_count` and `caller_count`.
-- `find_decorated` matches decorator names without `@`; decorator arguments are preserved in each result's `decorators` array.
-- `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` is the dependent and `dst` is the dependency.
-- `find_imports` / `find_importers` only include resolved internal files.
-- Decorators are syntactic metadata, not proof of runtime behavior; aliases and dynamic expressions may not resolve semantically.
-- `find_callers` / `find_dependents` use receiver-type inference for local assignments, `with ... as`, return annotations, inherited methods, and simple aliases, but complex dynamic dispatch can still be missed.
-- Qualified names follow repo-relative paths (including `src/`); unambiguous suffix queries like `requests.api.request` also resolve, but prefer the full prefix in multi-root layouts.
-- Queries reflect the last explicit `qdcg index`; run it again after editing source files.
-- If a result is empty for a symbol that clearly exists, try the full qualified name with `find_def` or inspect the file with `file_summary`/`file_context` before assuming absence.
+- Python only for symbols/semantic edges; JS files are file nodes only. External/stdlib calls/imports are omitted.
+- `find_refs` returns only semantic `calls`, `references`, `imports`, and `inherits` edges (no structural `contains`).
+- `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` = dependent, `dst` = dependency.
+- Receiver-type inference covers local assignments, `with ... as`, return annotations, inherited methods, simple aliases, and unique subclass overrides; complex dynamic dispatch can still be missed.
+- `find_most_called` counts static call sites, ignores direct self-recursion, reports `call_count`/`caller_count`; `find_decorated` matches names without `@` and includes raw `args` in `decorators`.
+- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths (including `src/`), with unambiguous suffix fallback.
+- Queries reflect the last explicit `qdcg index`; run it again after editing source. If a symbol seems missing, try its full qualified name or inspect the file before assuming absence.

@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .filtering import FilterError, apply_filter
 from .ipc import IPC
 
 
@@ -152,6 +153,13 @@ def run_worker_op(args: argparse.Namespace) -> int:
         print(f"qdcg: {exc}", file=sys.stderr)
         return 1
 
+    if args.command == "query" and getattr(args, "filter_expr", None):
+        try:
+            response = apply_filter(response, args.filter_expr)
+        except FilterError as exc:
+            print(f"qdcg: invalid filter: {exc}", file=sys.stderr)
+            return 1
+
     # simple json dump for now
     print(json.dumps(response, indent=2))
 
@@ -257,6 +265,13 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=0,
         help="snippet lines (-1 disables, 0 matching line, >0 adds context), call_graph depth, or find_most_called top N",
+    )
+
+    query_parser.add_argument(
+        "--filter",
+        dest="filter_expr",
+        metavar="EXPR",
+        help="filter results before printing, e.g. 'nodes[].{file,line,qualified_name}', 'edges[]', or '{nodes,edges}'",
     )
 
     add_worker_options(query_parser)
