@@ -26,8 +26,8 @@ Qualified names use repo-relative directory paths (for example `src.requests.api
 Language notes:
 
 - **Python**: classes, functions, methods, variables, parameters, decorators, overloads, inheritance, lexical/import resolution, and local receiver inference.
-- **JavaScript/JSX**: classes, functions, arrow/function expressions, class/object methods, variables, parameters, calls (direct, method, constructor, `this`/`super`, simple receiver bindings), ESM imports/exports with relative file resolution (`.js`/`.jsx`, extensionless paths, `index` files), default/named/namespace imports, local re-exports and barrels (`export ... from`, `export * from`) with cycle/ambiguity safeguards, class `extends` inheritance, and JSX component references recorded as `references` edges (intrinsic lowercase tags ignored). `static`/`async` modifiers and `private` visibility for `#private` names are recorded.
-- Unsupported JavaScript/JSX forms remain unresolved rather than guessed: CommonJS `require`/`module.exports`, dynamic `import()`, `export * as namespace`, decorators, overloads (JS has none), complex dynamic receivers/prototype mutation/`eval`, and TypeScript (`.ts`/`.tsx`). JSX is supported through the same `Lang::JavaScript` language/extractor as `.js`.
+- **JavaScript/JSX**: classes, functions, arrow/function expressions, class/object methods, variables, parameters, calls (direct, method, constructor, `this`/`super`, prototype/object/constructor methods, simple receiver bindings and local reassignments), ESM imports/exports and CommonJS imports/exports with relative file resolution (`.js`/`.jsx`, extensionless paths, `index` files), default/named/namespace imports, `require` default/member/destructured bindings, `module.exports` / `exports.*` defaults, named/alias exports and re-export chains, local re-exports and barrels (`export ... from`, `export * from`) with cycle/ambiguity safeguards, class `extends` inheritance, and JSX component references recorded as `references` edges (intrinsic lowercase tags ignored). Assignment-defined methods such as `View.prototype.render = function ...`, `app.render = function ...`, and exported anonymous functions are owned by their prototype/object/module with correct qualified names and `Contains` edges. Same-file conservative parameter inference from direct call arguments and return inference for simple/new-returning helpers are supported. `static`/`async` modifiers and `private` visibility for `#private` names are recorded.
+- Unsupported JavaScript/JSX forms remain unresolved rather than guessed: dynamic `import()`/computed `require`, computed runtime method assignments (`app[method] = ...`), `export * as namespace`, decorators, overloads (JS has none), complex dynamic receivers/mixins/prototype mutation/`eval`, cross-file parameter/return inference, and TypeScript (`.ts`/`.tsx`). JSX is supported through the same `Lang::JavaScript` language/extractor as `.js`.
 
 ## `find_def`
 
@@ -118,7 +118,7 @@ qdcg query find_importers ./path/to/file
 
 Accepts file paths and Python or JavaScript/JSX module names. Returns importing files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers.
 
-Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM paths (including extensionless and `index` files) and `export ... from` sources; external packages are not included.
+Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM and CommonJS paths (including extensionless, `index`, and root-directory requires) and `export ... from` / `module.exports = require(...)` re-export sources; external packages are not included.
 
 ## `find_imports`
 
@@ -131,7 +131,7 @@ qdcg query find_imports ./path/to/file
 
 Accepts file paths and Python or JavaScript/JSX module names. Returns imported files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers in the source file.
 
-Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM paths (including extensionless and `index` files) and `export ... from` sources; external packages are not included.
+Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM and CommonJS paths (including extensionless, `index`, and root-directory requires) and `export ... from` / `module.exports = require(...)` re-export sources; external packages are not included.
 
 ## `find_superclasses`
 

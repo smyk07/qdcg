@@ -287,6 +287,164 @@ export class Service {
 )");
 }
 
+void write_commonjs_repo(const TempRepo &repo) {
+  repo.write("lib/format.js", R"(exports.format = function (value) {
+  return String(value);
+};
+)");
+
+  repo.write("lib/utils.js", R"(var format = require('./format').format;
+
+exports.normalize = function (value) {
+  return format(value);
+};
+)");
+
+  repo.write("lib/view.js", R"(var { normalize } = require('./utils');
+
+function View(name) {
+  this.name = name;
+  this.lookup(name);
+}
+
+View.prototype.lookup = function lookup(name) {
+  return this.resolve(name);
+};
+
+View.prototype.resolve = function (name) {
+  return normalize(name);
+};
+
+View.prototype.render = function render() {
+  return this.lookup(this.name);
+};
+
+module.exports = View;
+)");
+
+  repo.write("lib/app.js", R"(var View = require('./view');
+var { normalize } = require('./utils');
+
+var app = exports = module.exports = {};
+
+app.render = function render(name) {
+  var view;
+  view = new View(name);
+  return tryRender(view);
+};
+
+app.enabled = function enabled(setting) {
+  return this.set(setting, true);
+};
+
+app.set = function set(setting, value) {
+  this.settings = this.settings || {};
+  this.settings[setting] = value;
+  return this;
+};
+
+function tryRender(view) {
+  return view.render();
+}
+
+app.normalize = function (name) {
+  return normalize(name);
+};
+)");
+
+  repo.write("lib/factory.js", R"(var View = require('./view');
+
+function createView(name) {
+  var view = new View(name);
+  return view;
+}
+
+function useFactory() {
+  var v = createView('x');
+  return v.render();
+}
+
+exports.createView = createView;
+exports.useFactory = useFactory;
+)");
+
+  repo.write("lib/index.js", R"(module.exports = require('./app');
+)");
+
+  repo.write("lib/consumer.js", R"(var app = require('./index');
+
+exports.open = function () {
+  return app.render('home');
+};
+)");
+
+  repo.write("lib/objects.js", R"(var View = require('./view');
+
+function make(name) {
+  var view = new View(name);
+  return view;
+}
+
+function open(name) {
+  var view = make(name);
+  return view.render();
+}
+
+module.exports = {
+  make: make,
+  open: open,
+  render(name) {
+    var view = make(name);
+    return view.render();
+  },
+  create: (name) => make(name)
+};
+)");
+
+  repo.write("lib/object_consumer.js", R"(var objects = require('./objects');
+
+exports.run = function (name) {
+  return objects.open(name);
+};
+
+exports.render = function (name) {
+  return objects.render(name);
+};
+)");
+
+  repo.write("index.js", R"(module.exports = require('./lib/index');
+)");
+
+  repo.write("test/root_consumer.js", R"(var app = require('../');
+
+exports.open = function () {
+  return app.render('root');
+};
+)");
+
+  repo.write("lib/ambig.js", R"(function A() {}
+A.prototype.render = function () {
+  return 1;
+};
+
+function B() {}
+B.prototype.render = function () {
+  return 2;
+};
+
+function callRender(target) {
+  return target.render();
+}
+
+function useTargets() {
+  return [callRender(new A()), callRender(new B())];
+}
+
+exports.callRender = callRender;
+exports.useTargets = useTargets;
+)");
+}
+
 Graph build_repo_graph(const TempRepo &repo) {
   IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
   auto update = build_full(opts);
@@ -773,6 +931,251 @@ TEST_CASE(
   CHECK(overloads["results"]["nodes"].empty());
 }
 
+TEST_CASE("JavaScript CommonJS: requires, exports, prototype/object methods "
+          "and this") {
+  TempRepo repo("cjs-semantics");
+  write_commonjs_repo(repo);
+
+  Graph graph = build_repo_graph(repo);
+
+  auto has_node = [&](std::string_view qname) {
+    return find_node(graph, qname) != nullptr;
+  };
+
+  CHECK(has_node("lib.view.View"));
+  CHECK(has_node("lib.view.View.lookup"));
+  CHECK(has_node("lib.view.View.resolve"));
+  CHECK(has_node("lib.view.View.render"));
+  CHECK_FALSE(has_node("lib.view.lookup"));
+  CHECK_FALSE(has_node("lib.view.render"));
+  REQUIRE(find_node(graph, "lib.view.View.lookup") != nullptr);
+  REQUIRE(find_node(graph, "lib.view.View.render") != nullptr);
+  CHECK(find_node(graph, "lib.view.View.lookup")->kind == NodeKind::Method);
+  CHECK(find_node(graph, "lib.view.View.render")->kind == NodeKind::Method);
+
+  CHECK(has_node("lib.app.app"));
+  REQUIRE(find_node(graph, "lib.app.app") != nullptr);
+  CHECK(find_node(graph, "lib.app.app")->kind == NodeKind::Variable);
+  CHECK(has_node("lib.app.app.render"));
+  CHECK(has_node("lib.app.app.enabled"));
+  CHECK(has_node("lib.app.app.set"));
+  CHECK(has_node("lib.app.app.normalize"));
+  CHECK(has_node("lib.app.tryRender"));
+  CHECK_FALSE(has_node("lib.app.render"));
+  CHECK(has_node("lib.app.app.render.view"));
+  CHECK_FALSE(has_node("lib.app.render.view"));
+
+  CHECK(has_node("lib.utils.normalize"));
+  CHECK(has_node("lib.format.format"));
+  CHECK_FALSE(has_node("lib.utils.format"));
+  CHECK_FALSE(has_node("lib.app.View"));
+  CHECK_FALSE(has_node("lib.view.normalize"));
+
+  CHECK(has_node("lib.factory.createView"));
+  CHECK(has_node("lib.factory.useFactory"));
+  CHECK(has_node("lib.objects.make"));
+  CHECK(has_node("lib.objects.open"));
+  CHECK(has_node("lib.objects.render"));
+  CHECK(has_node("lib.objects.create"));
+  REQUIRE(find_node(graph, "lib.objects.render") != nullptr);
+  REQUIRE(find_node(graph, "lib.objects.create") != nullptr);
+  CHECK(find_node(graph, "lib.objects.render")->kind == NodeKind::Method);
+  CHECK(find_node(graph, "lib.objects.create")->kind == NodeKind::Method);
+
+  CHECK(has_edge(graph, "lib.view.View", "lib.view.View.lookup",
+                 EdgeKind::Contains));
+  CHECK(has_edge(graph, "lib.view.View", "lib.view.View.render",
+                 EdgeKind::Contains));
+  CHECK(
+      has_edge(graph, "lib.app.app", "lib.app.app.render", EdgeKind::Contains));
+  CHECK(has_edge(graph, "lib.app.app", "lib.app.app.set", EdgeKind::Contains));
+
+  CHECK(has_edge(graph, "lib/utils.js", "lib/format.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/view.js", "lib/utils.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/app.js", "lib/view.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/app.js", "lib/utils.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/factory.js", "lib/view.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/index.js", "lib/app.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/objects.js", "lib/view.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/consumer.js", "lib/index.js", EdgeKind::Imports));
+  CHECK(has_edge(graph, "lib/object_consumer.js", "lib/objects.js",
+                 EdgeKind::Imports));
+  CHECK(has_edge(graph, "index.js", "lib/index.js", EdgeKind::Imports));
+  CHECK(
+      has_edge(graph, "test/root_consumer.js", "index.js", EdgeKind::Imports));
+
+  CHECK(has_edge(graph, "lib.view.View", "lib.view.View.lookup",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.view.View.lookup", "lib.view.View.resolve",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.view.View.render", "lib.view.View.lookup",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.view.View.resolve", "lib.utils.normalize",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.utils.normalize", "lib.format.format",
+                 EdgeKind::Calls));
+
+  CHECK(
+      has_edge(graph, "lib.app.app.render", "lib.view.View", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.app.app.render", "lib.app.tryRender",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.app.tryRender", "lib.view.View.render",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.app.app.enabled", "lib.app.app.set",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.app.app.normalize", "lib.utils.normalize",
+                 EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "lib.factory.createView", "lib.view.View",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.factory.useFactory", "lib.view.View.render",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.consumer.open", "lib.app.app.render",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.objects.make", "lib.view.View", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.objects.open", "lib.view.View.render",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.objects.render", "lib.view.View.render",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.objects.create", "lib.objects.make",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.object_consumer.run", "lib.objects.open",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.object_consumer.render", "lib.objects.render",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "test.root_consumer.open", "lib.app.app.render",
+                 EdgeKind::Calls));
+
+  CHECK_FALSE(has_edge(graph, "lib.ambig.callRender", "lib.ambig.A.render",
+                       EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "lib.ambig.callRender", "lib.ambig.B.render",
+                       EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.ambig.useTargets", "lib.ambig.callRender",
+                 EdgeKind::Calls));
+  CHECK(
+      has_edge(graph, "lib.ambig.useTargets", "lib.ambig.A", EdgeKind::Calls));
+  CHECK(
+      has_edge(graph, "lib.ambig.useTargets", "lib.ambig.B", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript CommonJS: existing query operations and inference") {
+  TempRepo repo("cjs-queries");
+  write_commonjs_repo(repo);
+
+  Graph graph = build_repo_graph(repo);
+  QueryEngine q(graph);
+
+  auto summary =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "lib/app.js"});
+  CHECK(summary["status"] == true);
+  CHECK(summary["results"]["imports"].size() == 2);
+  CHECK(summary["results"]["symbols"].size() == 2);
+  auto app_symbols = summary["results"]["symbols"];
+  bool has_app = false;
+  bool has_try_render = false;
+
+  for (const auto &symbol : app_symbols) {
+    if (symbol["qualified_name"] == "lib.app.app")
+      has_app = true;
+    if (symbol["qualified_name"] == "lib.app.tryRender")
+      has_try_render = true;
+    CHECK(symbol["qualified_name"] != "lib.app.render");
+  }
+
+  CHECK(has_app);
+  CHECK(has_try_render);
+
+  auto utils_summary = q.exec_query(
+      QueryRequest{.op = "file_summary", .symbol = "lib/utils.js"});
+  REQUIRE(utils_summary["results"]["symbols"].size() == 1);
+  CHECK(utils_summary["results"]["symbols"][0]["qualified_name"] ==
+        "lib.utils.normalize");
+  CHECK(utils_summary["results"]["symbols"][0]["kind"] == "function");
+
+  auto view_symbols =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^View$"});
+  CHECK(node_names(view_symbols) == std::set<std::string>{"lib.view.View"});
+
+  auto format_symbols =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^format$"});
+  CHECK(node_names(format_symbols) ==
+        std::set<std::string>{"lib.format.format"});
+
+  auto def = q.exec_query(
+      QueryRequest{.op = "find_def", .symbol = "lib.view.View.render"});
+  REQUIRE(def["results"].size() == 1);
+  CHECK(def["results"][0]["kind"] == "method");
+
+  auto render_callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "lib.view.View.render"});
+  CHECK(node_names(render_callers) ==
+        std::set<std::string>{"lib.app.tryRender", "lib.factory.useFactory",
+                              "lib.objects.open", "lib.objects.render"});
+
+  auto view_callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "lib.view.View"});
+  CHECK(node_names(view_callers) ==
+        std::set<std::string>{"lib.app.app.render", "lib.factory.createView",
+                              "lib.objects.make"});
+
+  auto app_render_callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "lib.app.app.render"});
+  CHECK(node_names(app_render_callers) ==
+        std::set<std::string>{"lib.consumer.open", "test.root_consumer.open"});
+
+  auto view_importers = q.exec_query(
+      QueryRequest{.op = "find_importers", .symbol = "lib/view.js"});
+  CHECK(node_names(view_importers) == std::set<std::string>{"lib/app.js",
+                                                            "lib/factory.js",
+                                                            "lib/objects.js"});
+
+  auto index_imports = q.exec_query(
+      QueryRequest{.op = "find_imports", .symbol = "lib/index.js"});
+  CHECK(node_names(index_imports) == std::set<std::string>{"lib/app.js"});
+
+  auto refs = q.exec_query(
+      QueryRequest{.op = "find_refs", .symbol = "lib.view.View.lookup"});
+  CHECK(refs["results"].size() == 1);
+
+  auto dependents = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "lib.view.View.render", .context = 2});
+  auto dependent_names = node_names(dependents);
+  CHECK(dependent_names.contains("lib.app.tryRender"));
+  CHECK(dependent_names.contains("lib.app.app.render"));
+  CHECK(dependent_names.contains("lib.factory.useFactory"));
+  CHECK(dependent_names.contains("lib.objects.open"));
+
+  auto impact = q.exec_query(QueryRequest{
+      .op = "impact_analysis", .symbol = "lib.view.View.render", .context = 3});
+  REQUIRE(impact["status"] == true);
+  auto direct_names = node_names(impact, "direct_dependents");
+  CHECK(direct_names.contains("lib.app.tryRender"));
+  CHECK(direct_names.contains("lib.factory.useFactory"));
+  CHECK(direct_names.contains("lib.objects.open"));
+  CHECK(direct_names.contains("lib.objects.render"));
+  auto transitive_names = node_names(impact, "transitive_dependents");
+  CHECK(transitive_names.contains("lib.app.app.render"));
+  CHECK(impact["results"]["summary"]["module_importer_count"] > 0);
+
+  auto context = q.exec_query(QueryRequest{
+      .op = "symbol_context", .symbol = "lib.view.View.render", .context = -1});
+  CHECK(context["status"] == true);
+  CHECK(context["results"]["callers"].size() == 4);
+
+  auto file_context =
+      q.exec_query(QueryRequest{.op = "file_context", .symbol = "lib/app.js"});
+  bool found_app_method = false;
+
+  for (const auto &node : file_context["results"]["nodes"]) {
+    CHECK(node["qualified_name"] != "lib.app.render");
+
+    if (node["qualified_name"] == "lib.app.app.render")
+      found_app_method = true;
+  }
+
+  CHECK(found_app_method);
+}
+
 TEST_CASE(
     "JavaScript incremental reindex refreshes semantic calls and exports") {
   TempRepo repo("incremental");
@@ -827,6 +1230,63 @@ export function caller() {
   repo.write("a.js", R"(export function renamed() {
   return 1;
 }
+)");
+
+  auto renamed = build_incremental(opts);
+  REQUIRE(renamed.result.status == BuildStatus::Reindexed);
+  CHECK(find_node(renamed.graph, "a.renamed") != nullptr);
+  CHECK(find_node(renamed.graph, "a.target") == nullptr);
+  CHECK_FALSE(
+      has_edge(renamed.graph, "b.caller", "a.renamed", EdgeKind::Calls));
+}
+
+TEST_CASE(
+    "JavaScript incremental reindex refreshes CommonJS calls and exports") {
+  TempRepo repo("cjs-incremental");
+  repo.write("a.js", R"(exports.target = function () {
+  return 1;
+};
+)");
+  repo.write("b.js", R"(var { target } = require('./a');
+
+exports.caller = function () {
+  return target();
+};
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  REQUIRE(commit_snapshot(opts, update.graph, update.result).status ==
+          BuildStatus::Built);
+  CHECK(has_edge(update.graph, "b.caller", "a.target", EdgeKind::Calls));
+
+  repo.write("b.js", R"(var { target } = require('./a');
+
+exports.caller = function () {
+  return target() + target();
+};
+)");
+
+  auto incremental = build_incremental(opts);
+  REQUIRE(incremental.result.status == BuildStatus::Reindexed);
+
+  std::uint64_t call_sites = 0;
+
+  for (const Edge &edge : incremental.graph.edges) {
+    const Node *src = incremental.graph.node(edge.src);
+    const Node *dst = incremental.graph.node(edge.dst);
+
+    if (src && dst && src->qualified_name == "b.caller" &&
+        dst->qualified_name == "a.target" && edge.kind == EdgeKind::Calls)
+      ++call_sites;
+  }
+
+  CHECK(call_sites == 2);
+
+  repo.write("a.js", R"(exports.renamed = function () {
+  return 1;
+};
 )");
 
   auto renamed = build_incremental(opts);

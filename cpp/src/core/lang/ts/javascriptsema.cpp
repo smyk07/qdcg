@@ -11,6 +11,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -209,6 +210,518 @@ void parse_import_clause_into(TSNode clause, std::string_view source,
   }
 }
 
+TSNode unwrap_js_node(TSNode expression) {
+  if (ts_node_is_null(expression))
+    return {};
+
+  while (true) {
+    const std::string_view type = ts_node_type(expression);
+
+    if (type != "parenthesized_expression" && type != "await_expression")
+      return expression;
+
+    TSNode child{};
+    const std::uint32_t count = ts_node_child_count(expression);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const TSNode candidate = ts_node_child(expression, i);
+
+      if (ts_node_is_named(candidate)) {
+        child = candidate;
+        break;
+      }
+    }
+
+    if (ts_node_is_null(child))
+      return expression;
+
+    expression = child;
+  }
+}
+
+struct RequireInfo {
+  std::string module;
+  std::string member;
+  bool derived = false;
+};
+
+std::optional<RequireInfo> parse_require_call_info(TSNode expression,
+                                                   std::string_view source) {
+  if (ts_node_is_null(expression))
+    return std::nullopt;
+
+  expression = unwrap_js_node(expression);
+
+  if (ts_node_is_null(expression) ||
+      ts_node_type(expression) != std::string_view("call_expression"))
+    return std::nullopt;
+
+  const TSNode function =
+      unwrap_js_node(child_by_field(expression, "function"));
+
+  if (ts_node_is_null(function) ||
+      ts_node_type(function) != std::string_view("identifier") ||
+      trimmed_text(function, source) != "require")
+    return std::nullopt;
+
+  const TSNode arguments = child_by_field(expression, "arguments");
+
+  if (ts_node_is_null(arguments))
+    return std::nullopt;
+
+  TSNode first_argument{};
+  const std::uint32_t count = ts_node_child_count(arguments);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode child = ts_node_child(arguments, i);
+
+    if (!ts_node_is_named(child) ||
+        ts_node_type(child) == std::string_view("comment"))
+      continue;
+
+    if (!ts_node_is_null(first_argument))
+      return std::nullopt;
+
+    first_argument = child;
+  }
+
+  if (ts_node_is_null(first_argument))
+    return std::nullopt;
+
+  std::string module = string_literal_value(first_argument, source);
+
+  if (module.empty())
+    return std::nullopt;
+
+  return RequireInfo{
+      .module = std::move(module),
+      .member = {},
+      .derived = false,
+  };
+}
+
+std::optional<RequireInfo> parse_require_expr_info(TSNode expression,
+                                                   std::string_view source) {
+  if (ts_node_is_null(expression))
+    return std::nullopt;
+
+  expression = unwrap_js_node(expression);
+
+  if (auto direct = parse_require_call_info(expression, source))
+    return direct;
+
+  const std::string_view type = ts_node_type(expression);
+
+  if (type == "member_expression") {
+    const TSNode object = unwrap_js_node(child_by_field(expression, "object"));
+    const TSNode property = child_by_field(expression, "property");
+
+    if (ts_node_is_null(object) || ts_node_is_null(property))
+      return std::nullopt;
+
+    auto required = parse_require_call_info(object, source);
+
+    if (!required)
+      return std::nullopt;
+
+    required->member = trimmed_text(property, source);
+    return required;
+  }
+
+  if (type == "call_expression") {
+    const TSNode function =
+        unwrap_js_node(child_by_field(expression, "function"));
+
+    if (ts_node_is_null(function))
+      return std::nullopt;
+
+    if (auto required = parse_require_call_info(function, source)) {
+      required->derived = true;
+      return required;
+    }
+
+    if (ts_node_type(function) == std::string_view("member_expression")) {
+      const TSNode object = unwrap_js_node(child_by_field(function, "object"));
+
+      if (auto required = parse_require_call_info(object, source)) {
+        required->derived = true;
+        return required;
+      }
+    }
+  }
+
+  return std::nullopt;
+}
+
+std::optional<std::string> pattern_alias(TSNode pattern,
+                                         std::string_view source) {
+  if (ts_node_is_null(pattern))
+    return std::nullopt;
+
+  pattern = unwrap_js_node(pattern);
+
+  const std::string_view type = ts_node_type(pattern);
+
+  if (type == "identifier" || type == "shorthand_property_identifier_pattern")
+    return trimmed_text(pattern, source);
+
+  if (type == "assignment_pattern" || type == "object_assignment_pattern")
+    return pattern_alias(child_by_field(pattern, "left"), source);
+
+  if (type == "pair_pattern")
+    return pattern_alias(child_by_field(pattern, "value"), source);
+
+  if (type == "rest_pattern") {
+    const std::uint32_t count = ts_node_child_count(pattern);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const TSNode child = ts_node_child(pattern, i);
+
+      if (ts_node_is_named(child))
+        return pattern_alias(child, source);
+    }
+  }
+
+  return std::nullopt;
+}
+
+void collect_cjs_imports_from_value(TSNode value, TSNode pattern,
+                                    std::string_view source,
+                                    RawModuleInfo &info) {
+  auto required = parse_require_expr_info(value, source);
+
+  if (!required || required->derived)
+    return;
+
+  const std::string imported =
+      required->member.empty() ? "default" : required->member;
+  pattern = unwrap_js_node(pattern);
+
+  const std::string_view pattern_type = ts_node_type(pattern);
+
+  if (pattern_type == "identifier") {
+    const std::string local = trimmed_text(pattern, source);
+
+    if (!local.empty())
+      info.imports[local] = {required->module, imported};
+
+    return;
+  }
+
+  if (pattern_type != "object_pattern" || !required->member.empty())
+    return;
+
+  const std::uint32_t count = ts_node_child_count(pattern);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode child = ts_node_child(pattern, i);
+
+    if (!ts_node_is_named(child))
+      continue;
+
+    const std::string_view type = ts_node_type(child);
+
+    if (type == "shorthand_property_identifier_pattern" ||
+        type == "object_assignment_pattern") {
+      auto local = pattern_alias(child, source);
+
+      if (local)
+        info.imports[*local] = {required->module, *local};
+
+      continue;
+    }
+
+    if (type == "pair_pattern") {
+      const TSNode key = child_by_field(child, "key");
+
+      if (ts_node_is_null(key))
+        continue;
+
+      const std::string imported_name =
+          std::string_view(ts_node_type(key)) == "string"
+              ? string_literal_value(key, source)
+              : trimmed_text(key, source);
+      auto local = pattern_alias(child_by_field(child, "value"), source);
+
+      if (!imported_name.empty() && local)
+        info.imports[*local] = {required->module, imported_name};
+    }
+  }
+}
+
+struct CjsExportTarget {
+  enum class Kind {
+    None,
+    ModuleExports,
+    ExportsMember,
+  };
+
+  Kind kind = Kind::None;
+  std::string member = {};
+};
+
+CjsExportTarget parse_cjs_export_target(TSNode left, std::string_view source) {
+  left = unwrap_js_node(left);
+
+  if (ts_node_is_null(left) ||
+      ts_node_type(left) != std::string_view("member_expression"))
+    return {};
+
+  const TSNode object = unwrap_js_node(child_by_field(left, "object"));
+  const TSNode property = child_by_field(left, "property");
+
+  if (ts_node_is_null(object) || ts_node_is_null(property) ||
+      ts_node_type(property) != std::string_view("property_identifier"))
+    return {};
+
+  const std::string property_text = trimmed_text(property, source);
+
+  if (ts_node_type(object) == std::string_view("identifier")) {
+    const std::string object_text = trimmed_text(object, source);
+
+    if (object_text == "module" && property_text == "exports")
+      return {.kind = CjsExportTarget::Kind::ModuleExports, .member = {}};
+
+    if (object_text == "exports")
+      return {
+          .kind = CjsExportTarget::Kind::ExportsMember,
+          .member = property_text,
+      };
+  }
+
+  if (ts_node_type(object) == std::string_view("member_expression")) {
+    const TSNode base = unwrap_js_node(child_by_field(object, "object"));
+    const TSNode base_property = child_by_field(object, "property");
+
+    if (!ts_node_is_null(base) && !ts_node_is_null(base_property) &&
+        ts_node_type(base) == std::string_view("identifier") &&
+        trimmed_text(base, source) == "module" &&
+        ts_node_type(base_property) ==
+            std::string_view("property_identifier") &&
+        trimmed_text(base_property, source) == "exports") {
+      return {
+          .kind = CjsExportTarget::Kind::ExportsMember,
+          .member = property_text,
+      };
+    }
+  }
+
+  return {};
+}
+
+void collect_cjs_exports_from_expression(
+    TSNode expression, std::string_view source,
+    const std::optional<std::string> &top_binding, RawModuleInfo &info) {
+  if (ts_node_is_null(expression))
+    return;
+
+  expression = unwrap_js_node(expression);
+
+  if (ts_node_type(expression) != std::string_view("assignment_expression"))
+    return;
+
+  const TSNode left = child_by_field(expression, "left");
+  const TSNode right = child_by_field(expression, "right");
+  const TSNode unwrapped_right = unwrap_js_node(right);
+
+  if (!ts_node_is_null(unwrapped_right) &&
+      ts_node_type(unwrapped_right) ==
+          std::string_view("assignment_expression")) {
+    collect_cjs_exports_from_expression(unwrapped_right, source, top_binding,
+                                        info);
+  }
+
+  const CjsExportTarget target = parse_cjs_export_target(left, source);
+
+  if (target.kind == CjsExportTarget::Kind::None)
+    return;
+
+  TSNode ultimate = unwrapped_right;
+
+  while (!ts_node_is_null(ultimate) &&
+         ts_node_type(ultimate) == std::string_view("assignment_expression")) {
+    ultimate = unwrap_js_node(child_by_field(ultimate, "right"));
+  }
+
+  if (ts_node_is_null(ultimate))
+    return;
+
+  const bool default_export =
+      target.kind == CjsExportTarget::Kind::ModuleExports;
+  const std::string exported = default_export ? "default" : target.member;
+  auto required = parse_require_expr_info(ultimate, source);
+
+  if (required && !required->derived) {
+    info.exports.push_back({
+        .kind = RawExport::Kind::Reexport,
+        .exported = exported,
+        .target = required->module,
+        .imported = required->member.empty() ? "default" : required->member,
+    });
+    return;
+  }
+
+  const std::string_view ultimate_type = ts_node_type(ultimate);
+
+  if (ultimate_type == std::string_view("identifier")) {
+    const std::string local = trimmed_text(ultimate, source);
+
+    if (!local.empty()) {
+      info.exports.push_back({
+          .kind = RawExport::Kind::Local,
+          .exported = exported,
+          .target = local,
+          .imported = {},
+      });
+    }
+
+    return;
+  }
+
+  if (required && required->derived) {
+    if (!default_export) {
+      info.exports.push_back({
+          .kind = RawExport::Kind::Local,
+          .exported = exported,
+          .target = exported,
+          .imported = {},
+      });
+    }
+    return;
+  }
+
+  if (default_export) {
+    if (ultimate_type == std::string_view("function_expression") ||
+        ultimate_type == std::string_view("generator_function") ||
+        ultimate_type == std::string_view("class")) {
+      const TSNode name = child_by_field(ultimate, "name");
+
+      if (!ts_node_is_null(name)) {
+        const std::string local = trimmed_text(name, source);
+
+        if (!local.empty()) {
+          info.exports.push_back({
+              .kind = RawExport::Kind::Local,
+              .exported = "default",
+              .target = local,
+              .imported = {},
+          });
+        }
+      } else if (top_binding) {
+        info.exports.push_back({
+            .kind = RawExport::Kind::Local,
+            .exported = "default",
+            .target = *top_binding,
+            .imported = {},
+        });
+      }
+    } else if (ultimate_type == std::string_view("object")) {
+      const std::uint32_t object_count = ts_node_child_count(ultimate);
+
+      for (std::uint32_t i = 0; i < object_count; ++i) {
+        const TSNode member = ts_node_child(ultimate, i);
+
+        if (!ts_node_is_named(member))
+          continue;
+
+        const std::string_view member_type = ts_node_type(member);
+
+        if (member_type == std::string_view("shorthand_property_identifier")) {
+          const std::string name = trimmed_text(member, source);
+
+          if (!name.empty()) {
+            info.exports.push_back({
+                .kind = RawExport::Kind::Local,
+                .exported = name,
+                .target = name,
+                .imported = {},
+            });
+          }
+
+          continue;
+        }
+
+        if (member_type == std::string_view("method_definition")) {
+          const TSNode name = child_by_field(member, "name");
+
+          if (!ts_node_is_null(name)) {
+            const std::string exported_name = trimmed_text(name, source);
+
+            if (!exported_name.empty()) {
+              info.exports.push_back({
+                  .kind = RawExport::Kind::Local,
+                  .exported = exported_name,
+                  .target = exported_name,
+                  .imported = {},
+              });
+            }
+          }
+
+          continue;
+        }
+
+        if (member_type == std::string_view("pair")) {
+          const TSNode key = child_by_field(member, "key");
+          const TSNode value = child_by_field(member, "value");
+
+          if (ts_node_is_null(key) || ts_node_is_null(value))
+            continue;
+
+          const std::string exported_name =
+              std::string_view(ts_node_type(key)) == "string"
+                  ? string_literal_value(key, source)
+                  : trimmed_text(key, source);
+          const std::string_view value_type = ts_node_type(value);
+          std::string target;
+
+          if (value_type == std::string_view("identifier")) {
+            target = trimmed_text(value, source);
+          } else if (value_type == std::string_view("function_expression") ||
+                     value_type == std::string_view("generator_function") ||
+                     value_type == std::string_view("class") ||
+                     value_type == std::string_view("arrow_function")) {
+            target = exported_name;
+          }
+
+          if (!exported_name.empty() && !target.empty()) {
+            info.exports.push_back({
+                .kind = RawExport::Kind::Local,
+                .exported = exported_name,
+                .target = std::move(target),
+                .imported = {},
+            });
+          }
+        }
+      }
+
+      if (top_binding) {
+        info.exports.push_back({
+            .kind = RawExport::Kind::Local,
+            .exported = "default",
+            .target = *top_binding,
+            .imported = {},
+        });
+      }
+    } else if (top_binding) {
+      info.exports.push_back({
+          .kind = RawExport::Kind::Local,
+          .exported = "default",
+          .target = *top_binding,
+          .imported = {},
+      });
+    }
+
+    return;
+  }
+
+  info.exports.push_back({
+      .kind = RawExport::Kind::Local,
+      .exported = exported,
+      .target = exported,
+      .imported = {},
+  });
+}
+
 std::optional<RawModuleInfo> scan_module_info(const fs::path &abs_path) {
   std::ifstream in(abs_path, std::ios::binary);
 
@@ -264,6 +777,55 @@ std::optional<RawModuleInfo> scan_module_info(const fs::path &abs_path) {
         if (ts_node_is_named(child) &&
             ts_node_type(child) == std::string_view("import_clause"))
           parse_import_clause_into(child, source, module, info);
+      }
+
+      continue;
+    }
+
+    if (type == "lexical_declaration" || type == "variable_declaration" ||
+        type == "using_declaration") {
+      const std::uint32_t decl_count = ts_node_child_count(statement);
+
+      for (std::uint32_t j = 0; j < decl_count; ++j) {
+        const TSNode declarator = ts_node_child(statement, j);
+
+        if (!ts_node_is_named(declarator) ||
+            ts_node_type(declarator) != std::string_view("variable_declarator"))
+          continue;
+
+        const TSNode name = child_by_field(declarator, "name");
+        const TSNode value = child_by_field(declarator, "value");
+
+        if (ts_node_is_null(value))
+          continue;
+
+        collect_cjs_imports_from_value(value, name, source, info);
+
+        std::optional<std::string> top_binding;
+
+        if (!ts_node_is_null(name) &&
+            ts_node_type(name) == std::string_view("identifier")) {
+          const std::string binding_name = trimmed_text(name, source);
+
+          if (!binding_name.empty())
+            top_binding = binding_name;
+        }
+
+        collect_cjs_exports_from_expression(value, source, top_binding, info);
+      }
+
+      continue;
+    }
+
+    if (type == "expression_statement") {
+      const std::uint32_t stmt_count = ts_node_child_count(statement);
+
+      for (std::uint32_t j = 0; j < stmt_count; ++j) {
+        const TSNode child = ts_node_child(statement, j);
+
+        if (ts_node_is_named(child))
+          collect_cjs_exports_from_expression(child, source, std::nullopt,
+                                              info);
       }
 
       continue;
@@ -521,20 +1083,29 @@ struct ModuleIndex {
     const fs::path base = fs::path(from_path).parent_path();
     const fs::path joined =
         (base / fs::path(std::string(specifier))).lexically_normal();
-    const std::string normalized = joined.generic_string();
+    std::string normalized = joined.generic_string();
 
-    if (normalized.empty() || normalized == "." || normalized == ".." ||
-        normalized.starts_with("../") || joined.is_absolute())
+    if (normalized == ".")
+      normalized.clear();
+
+    if (normalized == ".." || normalized.starts_with("../") ||
+        joined.is_absolute())
       return std::nullopt;
 
     std::vector<std::string> candidates;
-    candidates.push_back(normalized);
 
-    if (!normalized.ends_with(".js") && !normalized.ends_with(".jsx")) {
-      candidates.push_back(normalized + ".js");
-      candidates.push_back(normalized + ".jsx");
-      candidates.push_back(normalized + "/index.js");
-      candidates.push_back(normalized + "/index.jsx");
+    if (normalized.empty()) {
+      candidates.push_back("index.js");
+      candidates.push_back("index.jsx");
+    } else {
+      candidates.push_back(normalized);
+
+      if (!normalized.ends_with(".js") && !normalized.ends_with(".jsx")) {
+        candidates.push_back(normalized + ".js");
+        candidates.push_back(normalized + ".jsx");
+        candidates.push_back(normalized + "/index.js");
+        candidates.push_back(normalized + "/index.jsx");
+      }
     }
 
     for (const std::string &candidate : candidates) {
@@ -558,6 +1129,10 @@ bool is_callable(NodeKind kind) {
 }
 
 bool is_class(NodeKind kind) { return kind == NodeKind::Class; }
+
+bool is_receiver_type(NodeKind kind) {
+  return kind == NodeKind::Class || kind == NodeKind::Function;
+}
 
 bool is_reference_target(NodeKind kind) {
   return kind != NodeKind::Unspecified && kind != NodeKind::File;
@@ -587,6 +1162,16 @@ struct JavaScriptResolver {
 
   std::unordered_map<std::string, ImportBinding> import_bindings;
   std::vector<ImportedModule> imported_modules;
+
+  struct ReturnFact {
+    std::string target;
+    bool is_call = false;
+    bool is_new = false;
+  };
+
+  std::unordered_map<std::string, std::vector<ReturnFact>> return_facts;
+  mutable std::unordered_map<std::string, NodeId> inferred_param_types;
+  mutable bool parameter_inference_done = false;
 
   mutable std::unordered_map<std::string, std::optional<RawModuleInfo>>
       module_info_cache;
@@ -627,6 +1212,19 @@ struct JavaScriptResolver {
         scope = synres.nodes[binding.scope_local].qualified_name;
 
       bindings_by_scope[std::move(scope)][binding.name] = &binding;
+    }
+
+    for (const RawReturnType &return_type : synres.return_types) {
+      if (return_type.node_local >= synres.nodes.size() ||
+          return_type.target.empty())
+        continue;
+
+      return_facts[synres.nodes[return_type.node_local].qualified_name]
+          .push_back({
+              .target = return_type.target,
+              .is_call = return_type.is_call,
+              .is_new = return_type.is_new,
+          });
     }
 
     build_imports();
@@ -842,10 +1440,15 @@ struct JavaScriptResolver {
 
       const std::string imported_name =
           import.name.empty() ? "default" : import.name;
+      auto symbol = lookup_export(*target_path, imported_name);
+      std::optional<std::string> module_path;
+
+      if (!symbol && import.is_cjs && imported_name == "default")
+        module_path = *target_path;
 
       import_bindings[local] = {
-          .symbol = lookup_export(*target_path, imported_name),
-          .module_path = std::nullopt,
+          .symbol = std::move(symbol),
+          .module_path = std::move(module_path),
       };
     }
   }
@@ -906,6 +1509,64 @@ struct JavaScriptResolver {
     }
   }
 
+  bool node_has_contains_kind(NodeId id, NodeKind kind) const {
+    for (EdgeId eid : graph.out_edges(id)) {
+      const Edge &edge = graph.edges[eid];
+
+      if (edge.kind != EdgeKind::Contains)
+        continue;
+
+      const Node *child = graph.node(edge.dst);
+
+      if (child && child->kind == kind)
+        return true;
+    }
+
+    return false;
+  }
+
+  std::optional<NodeId> find_this_owner(NodeId src_local) const {
+    if (src_local == kInvalidNodeId || src_local >= synres.nodes.size())
+      return std::nullopt;
+
+    const Node &source = synres.nodes[src_local];
+
+    if (source.kind == NodeKind::Class)
+      return local_graph_id(source.qualified_name);
+
+    if (source.kind == NodeKind::Method) {
+      const auto dot = source.qualified_name.rfind('.');
+
+      if (dot == std::string::npos)
+        return std::nullopt;
+
+      const std::string owner_qname = source.qualified_name.substr(0, dot);
+      auto owner_local = local_by_qname.find(owner_qname);
+
+      if (owner_local == local_by_qname.end())
+        return std::nullopt;
+
+      auto owner_kind = local_kinds.find(owner_qname);
+
+      if (owner_kind == local_kinds.end() ||
+          (owner_kind->second != NodeKind::Class &&
+           owner_kind->second != NodeKind::Function &&
+           owner_kind->second != NodeKind::Variable))
+        return std::nullopt;
+
+      return local_graph_id(owner_qname);
+    }
+
+    if (source.kind == NodeKind::Function) {
+      auto id = local_graph_id(source.qualified_name);
+
+      if (id && node_has_contains_kind(*id, NodeKind::Method))
+        return id;
+    }
+
+    return std::nullopt;
+  }
+
   struct LocalHit {
     std::string qualified_name;
     NodeKind kind = NodeKind::Unspecified;
@@ -918,19 +1579,28 @@ struct JavaScriptResolver {
 
       while (!current.empty()) {
         auto kind_it = local_kinds.find(current);
+        const bool container_scope = kind_it != local_kinds.end() &&
+                                     (kind_it->second == NodeKind::Class ||
+                                      kind_it->second == NodeKind::Variable);
 
-        if (kind_it == local_kinds.end() ||
-            kind_it->second != NodeKind::Class) {
+        if (!container_scope) {
           const std::string candidate = qualify(current, name);
 
           if (local_by_qname.contains(candidate)) {
             auto local_kind = local_kinds.find(candidate);
 
             if (local_kind != local_kinds.end()) {
-              return LocalHit{
-                  .qualified_name = candidate,
-                  .kind = local_kind->second,
-              };
+              const bool prototype_member =
+                  kind_it != local_kinds.end() &&
+                  kind_it->second == NodeKind::Function &&
+                  local_kind->second == NodeKind::Method;
+
+              if (!prototype_member) {
+                return LocalHit{
+                    .qualified_name = candidate,
+                    .kind = local_kind->second,
+                };
+              }
             }
           }
         }
@@ -963,6 +1633,19 @@ struct JavaScriptResolver {
   std::optional<NodeId> resolve_symbol(std::string_view name, NodeId src_local,
                                        bool (*predicate)(NodeKind)) const {
     if (auto lexical = find_lexical_symbol(name, src_local)) {
+      if (lexical->kind == NodeKind::Parameter) {
+        auto inferred = inferred_param_types.find(lexical->qualified_name);
+
+        if (inferred != inferred_param_types.end()) {
+          const Node *target = graph.node(inferred->second);
+
+          if (target && predicate(target->kind))
+            return inferred->second;
+        }
+
+        return std::nullopt;
+      }
+
       if (!predicate(lexical->kind))
         return std::nullopt;
 
@@ -1048,11 +1731,96 @@ struct JavaScriptResolver {
     return std::nullopt;
   }
 
+  std::optional<NodeId> resolve_function_return_type(
+      NodeId callee_id, bool (*predicate)(NodeKind),
+      std::unordered_set<const RawBinding *> &visited) const {
+    const Node *callee = graph.node(callee_id);
+
+    if (!callee || callee->file_id != file_id)
+      return std::nullopt;
+
+    auto facts = return_facts.find(callee->qualified_name);
+
+    if (facts == return_facts.end())
+      return std::nullopt;
+
+    auto local_it = local_by_qname.find(callee->qualified_name);
+
+    if (local_it == local_by_qname.end())
+      return std::nullopt;
+
+    const NodeId callee_local = local_it->second;
+    std::optional<NodeId> chosen;
+
+    for (const ReturnFact &fact : facts->second) {
+      if (fact.target.empty())
+        continue;
+
+      if (fact.is_call && !fact.is_new)
+        continue;
+
+      std::unordered_set<const RawBinding *> fact_visited = visited;
+      auto type = resolve_expression_type(fact.target, callee_local,
+                                          is_receiver_type, fact_visited);
+
+      if (!type)
+        continue;
+
+      const Node *type_node = graph.node(*type);
+
+      if (!type_node || !predicate(type_node->kind))
+        continue;
+
+      if (!chosen)
+        chosen = *type;
+      else if (*chosen != *type)
+        return std::nullopt;
+    }
+
+    return chosen;
+  }
+
   std::optional<NodeId> resolve_binding_target_type(
       const RawBinding *binding, bool (*predicate)(NodeKind),
       std::unordered_set<const RawBinding *> &visited) const {
     if (!binding || binding->target.empty() || !visited.insert(binding).second)
       return std::nullopt;
+
+    if (binding->is_call) {
+      if (binding->is_new) {
+        auto type = resolve_expression_type(
+            binding->target, binding->scope_local, is_receiver_type, visited);
+
+        if (!type)
+          return std::nullopt;
+
+        const Node *type_node = graph.node(*type);
+
+        if (type_node && predicate(type_node->kind))
+          return type;
+
+        return std::nullopt;
+      }
+
+      auto callee = resolve_expression_type(
+          binding->target, binding->scope_local, is_callable, visited);
+
+      if (!callee)
+        return std::nullopt;
+
+      const Node *callee_node = graph.node(*callee);
+
+      if (!callee_node)
+        return std::nullopt;
+
+      if (callee_node->kind == NodeKind::Class) {
+        if (predicate(callee_node->kind))
+          return callee;
+        return std::nullopt;
+      }
+
+      return resolve_function_return_type(*callee, predicate, visited);
+    }
 
     return resolve_expression_type(binding->target, binding->scope_local,
                                    predicate, visited);
@@ -1066,79 +1834,82 @@ struct JavaScriptResolver {
       return std::nullopt;
 
     if (target.starts_with("this.")) {
-      const auto class_id = enclosing_class(context_local);
+      const auto owner_id = find_this_owner(context_local);
 
-      if (!class_id)
+      if (!owner_id)
         return std::nullopt;
 
       const std::string_view member = target.substr(5);
-      const Node *class_node = graph.node(*class_id);
+      const Node *owner = graph.node(*owner_id);
 
-      if (!class_node)
+      if (!owner)
         return std::nullopt;
 
       if (const RawBinding *binding =
-              find_scope_binding(class_node->qualified_name, member)) {
+              find_scope_binding(owner->qualified_name, member)) {
         if (auto id = resolve_binding_target_type(binding, predicate, visited))
           return id;
       }
 
-      return resolve_container_member(*class_id, member, predicate);
+      return resolve_container_member(*owner_id, member, predicate);
     }
-
-    if (auto direct = resolve_target(target, context_local, predicate))
-      return direct;
 
     if (target.find('.') == std::string_view::npos) {
       if (const RawBinding *binding = find_binding(target, context_local)) {
-        if (!binding->is_call) {
+        if (!binding->target.empty()) {
           if (auto id =
                   resolve_binding_target_type(binding, predicate, visited))
             return id;
+
+          return std::nullopt;
         }
       }
     }
 
-    return std::nullopt;
+    return resolve_target(target, context_local, predicate);
   }
 
   std::optional<NodeId> resolve_receiver_type(std::string_view receiver,
                                               NodeId src_local) const {
     if (receiver == "this")
-      return enclosing_class(src_local);
+      return find_this_owner(src_local);
 
     if (receiver.starts_with("this.")) {
       std::unordered_set<const RawBinding *> visited;
-      return resolve_expression_type(receiver, src_local, is_class, visited);
+      return resolve_expression_type(receiver, src_local, is_receiver_type,
+                                     visited);
     }
 
     if (receiver.find('.') == std::string_view::npos) {
       if (const RawBinding *binding = find_binding(receiver, src_local)) {
         std::unordered_set<const RawBinding *> visited;
-        if (auto id = resolve_binding_target_type(binding, is_class, visited))
+        if (auto id =
+                resolve_binding_target_type(binding, is_receiver_type, visited))
           return id;
       }
     }
 
-    return resolve_target(receiver, src_local, is_class);
+    return resolve_target(receiver, src_local, is_receiver_type);
   }
 
   std::optional<NodeId> resolve_receiver_container(std::string_view receiver,
                                                    NodeId src_local) const {
     if (receiver == "this")
-      return enclosing_class(src_local);
+      return find_this_owner(src_local);
 
     if (receiver.starts_with("this.")) {
       std::unordered_set<const RawBinding *> visited;
-      if (auto id =
-              resolve_expression_type(receiver, src_local, is_class, visited))
+      if (auto id = resolve_expression_type(receiver, src_local,
+                                            is_receiver_type, visited))
         return id;
 
       if (auto id = resolve_expression_type(receiver, src_local,
                                             is_reference_target, visited)) {
         const Node *node = graph.node(*id);
 
-        if (node && node->kind == NodeKind::Variable)
+        if (node && (node->kind == NodeKind::Class ||
+                     node->kind == NodeKind::Function ||
+                     node->kind == NodeKind::Variable))
           return id;
       }
 
@@ -1148,15 +1919,17 @@ struct JavaScriptResolver {
     if (receiver.find('.') == std::string_view::npos) {
       if (const RawBinding *binding = find_binding(receiver, src_local)) {
         std::unordered_set<const RawBinding *> visited;
-        if (auto id = resolve_binding_target_type(binding, is_class, visited))
+        if (auto id =
+                resolve_binding_target_type(binding, is_receiver_type, visited))
           return id;
       }
 
       if (auto id = resolve_symbol(receiver, src_local, is_reference_target)) {
         const Node *node = graph.node(*id);
 
-        if (node &&
-            (node->kind == NodeKind::Class || node->kind == NodeKind::Variable))
+        if (node && (node->kind == NodeKind::Class ||
+                     node->kind == NodeKind::Function ||
+                     node->kind == NodeKind::Variable))
           return id;
       }
 
@@ -1167,7 +1940,8 @@ struct JavaScriptResolver {
       const Node *node = graph.node(*id);
 
       if (node &&
-          (node->kind == NodeKind::Class || node->kind == NodeKind::Variable))
+          (node->kind == NodeKind::Class || node->kind == NodeKind::Function ||
+           node->kind == NodeKind::Variable))
         return id;
     }
 
@@ -1457,12 +2231,20 @@ struct JavaScriptResolver {
                                                       is_reference_target))
           return member_id;
 
-        const auto class_id = resolve_receiver_type(receiver, ref.src_local);
+        const auto receiver_type =
+            resolve_receiver_type(receiver, ref.src_local);
 
-        if (class_id) {
-          if (auto method = resolve_class_member(*class_id, member,
-                                                 is_reference_target, false))
-            return method;
+        if (receiver_type) {
+          const Node *type_node = graph.node(*receiver_type);
+
+          if (type_node && type_node->kind == NodeKind::Class) {
+            if (auto method = resolve_class_member(*receiver_type, member,
+                                                   is_reference_target, false))
+              return method;
+          } else if (auto member_id = resolve_container_member(
+                         *receiver_type, member, is_reference_target)) {
+            return member_id;
+          }
         }
       }
 
@@ -1472,8 +2254,95 @@ struct JavaScriptResolver {
     return resolve_symbol(ref.target, ref.src_local, is_reference_target);
   }
 
+  void infer_parameter_types() const {
+    if (parameter_inference_done)
+      return;
+
+    parameter_inference_done = true;
+
+    for (int pass = 0; pass < 2; ++pass) {
+      std::unordered_map<std::string, std::set<NodeId>> candidates;
+
+      for (const RawRef &ref : synres.unresolved_refs) {
+        if (ref.kind != EdgeKind::Calls || ref.call_arguments.empty())
+          continue;
+
+        auto callee = resolve_call(ref);
+
+        if (!callee)
+          continue;
+
+        const Node *callee_node = graph.node(*callee);
+
+        if (!callee_node || callee_node->file_id != file_id)
+          continue;
+
+        if (callee_node->kind != NodeKind::Function &&
+            callee_node->kind != NodeKind::Method)
+          continue;
+
+        std::vector<const Node *> params;
+
+        for (EdgeId eid : graph.out_edges(*callee)) {
+          const Edge &edge = graph.edges[eid];
+
+          if (edge.kind != EdgeKind::Contains)
+            continue;
+
+          const Node *child = graph.node(edge.dst);
+
+          if (child && child->kind == NodeKind::Parameter)
+            params.push_back(child);
+        }
+
+        std::sort(params.begin(), params.end(),
+                  [](const Node *a, const Node *b) { return a->id < b->id; });
+
+        const std::size_t count =
+            std::min(params.size(), ref.call_arguments.size());
+
+        for (std::size_t i = 0; i < count; ++i) {
+          const RawCallArgument &argument = ref.call_arguments[i];
+
+          if (argument.target.empty())
+            continue;
+
+          if (argument.is_call && !argument.is_new)
+            continue;
+
+          std::unordered_set<const RawBinding *> visited;
+          auto type = resolve_expression_type(argument.target, ref.src_local,
+                                              is_receiver_type, visited);
+
+          if (!type)
+            continue;
+
+          const Node *type_node = graph.node(*type);
+
+          if (!type_node || !is_receiver_type(type_node->kind))
+            continue;
+
+          candidates[params[i]->qualified_name].insert(*type);
+        }
+      }
+
+      std::unordered_map<std::string, NodeId> next;
+
+      for (const auto &[param_name, types] : candidates) {
+        if (types.size() == 1)
+          next.emplace(param_name, *types.begin());
+      }
+
+      if (next == inferred_param_types)
+        break;
+
+      inferred_param_types = std::move(next);
+    }
+  }
+
   SemaResult resolve() const {
     SemaResult result;
+    infer_parameter_types();
 
     for (const ImportedModule &imported : imported_modules) {
       result.edges.push_back({

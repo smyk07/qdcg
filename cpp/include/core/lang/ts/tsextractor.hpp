@@ -16,12 +16,19 @@ struct LocalEdge {
   EdgeKind kind;
 };
 
+struct RawCallArgument {
+  std::string target;
+  bool is_call = false;
+  bool is_new = false;
+};
+
 struct RawRef {
   NodeId src_local;
   std::string target;
   EdgeKind kind;
   EdgeLocation location{};
   std::string default_snippet = "";
+  std::vector<RawCallArgument> call_arguments{};
 };
 
 struct RawImport {
@@ -34,6 +41,7 @@ struct RawImport {
   bool is_reexport = false;
   EdgeLocation location{};
   std::string default_snippet = "";
+  bool is_cjs = false;
 };
 
 struct RawBinding {
@@ -42,6 +50,7 @@ struct RawBinding {
   std::string name;
   std::string target;
   bool is_call = false;
+  bool is_new = false;
   EdgeLocation location{};
   std::string default_snippet = "";
 };
@@ -49,6 +58,8 @@ struct RawBinding {
 struct RawReturnType {
   NodeId node_local = kInvalidNodeId;
   std::string target;
+  bool is_call = false;
+  bool is_new = false;
 };
 
 struct SynResult {
