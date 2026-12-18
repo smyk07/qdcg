@@ -4,8 +4,6 @@ Queryable Directed Code Graph: indexes repositories and answers structural code 
 
 Supported Languages: Python
 
-Still a [work in progress](https://github.com/smyk07/qdcg/issues/8).
-
 ## Install
 
 Requires Python 3.13 or newer.
@@ -18,7 +16,21 @@ pip install qdcg
 
 ### Use with an agent
 
-[Work In Progress](https://github.com/smyk07/qdcg/issues/8)
+QDCG ships with a skill that teaches coding agents when and how to query the graph automatically.
+
+Install the skill into your repository:
+
+```bash
+qdcg --install-skill
+```
+
+Build or refresh the graph in advance:
+
+```bash
+qdcg index
+```
+
+Start your agent in the repository with project skills enabled (for example Pi loads project skills from `.agents/skills/`). Then ask a structural question; the skill routes the agent to qdcg automatically:
 
 ### Try it out yourself
 
