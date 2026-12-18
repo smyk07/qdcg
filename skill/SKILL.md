@@ -34,13 +34,42 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
 ```
 
 - Output is JSON. Successful responses have `"status": true` and `"results"`; errors have `"status": false` and `"error"`.
-- Qualified names use repo-relative module paths with dots: `src/requests/models.py` → `src.requests.models.Request`.
-- File arguments use repo-relative paths such as `src/requests/models.py`.
+- File arguments use repo-relative filesystem paths, e.g. `src/requests/models.py`.
+- Qualified symbol names use the **repo-relative directory path** with dots, not the importable Python package name. Include every directory between the repo root and the file; do not strip `src/` or other layout directories.
 - `-c` / `--context` meaning depends on the query:
   - Snippet queries (`find_def`, `find_refs`, `symbol_context`, `find_enclosing_symbol`): `-1` disables snippets, `0` returns stored snippet, positive adds surrounding lines.
   - `call_graph`, `find_dependents`: traversal depth (`0` uses default `3`).
   - `find_most_called`: top N (`0` uses default `10`).
   - Ignored by other queries.
+
+### Qualified-name formatting by directory
+
+qdcg builds qualified names from the path relative to the repository root:
+
+| File path | Symbol | qdcg qualified name |
+| --- | --- | --- |
+| `api.py` | `request` | `api.request` |
+| `requests/api.py` | `request` | `requests.api.request` |
+| `src/requests/api.py` | `request` | `src.requests.api.request` |
+| `src/requests/sessions.py` | `Session.request` | `src.requests.sessions.Session.request` |
+| `src/requests/_types.py` | `is_prepared` | `src.requests._types.is_prepared` |
+| `src/requests/__init__.py` | top-level `name` | `src.requests.name` (directory prefix only; no `.__init__`) |
+| `tests/test_requests.py` | `test_name` | `tests.test_requests.test_name` |
+
+Only include directories that exist in the repository path. For example, in a `src/`-layout repo, `requests.api.request` will not resolve; query `src.requests.api.request` instead. For a flat repo, `requests/api.py` becomes `requests.api.request`.
+
+If the exact prefix is unknown, discover it before guessing:
+
+```bash
+# Find the actual qualified name by symbol name
+qdcg query find_symbols '^request$'
+
+# Or inspect the file's symbols and line ranges
+qdcg query file_summary src/requests/api.py
+
+# Then query using the repo-relative directory prefix
+qdcg query find_def src.requests.api.request
+```
 
 ## Response Shapes
 
@@ -311,5 +340,6 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 - `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` is the dependent and `dst` is the dependency.
 - `find_imports` / `find_importers` only include resolved internal files.
 - Decorators are syntactic metadata, not proof of runtime behavior; aliases and dynamic expressions may not resolve semantically.
+- Qualified names follow repo-relative paths, so `src/`-layout repos usually require a `src.` prefix.
 - Queries reflect the last explicit `qdcg index`; run it again after editing source files.
 - If a result is empty for a symbol that clearly exists, try the full qualified name with `find_def` or inspect the file with `file_summary`/`file_context` before assuming absence.
