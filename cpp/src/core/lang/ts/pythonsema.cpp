@@ -131,6 +131,13 @@ struct SemanticResolver {
 
   std::unordered_set<std::string_view> class_names;
   std::unordered_map<std::string_view, NodeKind> local_kinds;
+  std::unordered_map<std::string, NodeId> local_by_qname;
+  std::unordered_map<std::string,
+                     std::unordered_map<std::string, const RawBinding *>>
+      bindings_by_scope;
+  std::unordered_map<std::string, std::string> return_type_by_qname;
+  mutable std::unordered_map<NodeId, std::vector<NodeId>> graph_base_cache;
+  mutable bool graph_base_cache_built = false;
   std::unordered_map<std::string, ImportTable> imports_by_scope;
   struct ImportedModule {
     std::string module;
@@ -146,11 +153,30 @@ struct SemanticResolver {
       : graph(graph), synres(synres), file_id(file_id),
         module(std::move(module)), is_package(is_package),
         module_files(module_files) {
-    for (const Node &node : synres.nodes) {
+    for (NodeId i = 0; i < synres.nodes.size(); ++i) {
+      const Node &node = synres.nodes[i];
       local_kinds.emplace(node.qualified_name, node.kind);
+      local_by_qname.emplace(node.qualified_name, i);
 
       if (node.kind == NodeKind::Class)
         class_names.insert(node.qualified_name);
+    }
+
+    for (const RawReturnType &return_type : synres.return_types) {
+      if (return_type.node_local < synres.nodes.size()) {
+        return_type_by_qname.insert_or_assign(
+            synres.nodes[return_type.node_local].qualified_name,
+            return_type.target);
+      }
+    }
+
+    for (const RawBinding &binding : synres.bindings) {
+      std::string scope;
+
+      if (binding.scope_local < synres.nodes.size())
+        scope = synres.nodes[binding.scope_local].qualified_name;
+
+      bindings_by_scope[std::move(scope)][binding.name] = &binding;
     }
 
     build_imports();
@@ -221,6 +247,45 @@ struct SemanticResolver {
       return {};
 
     return synres.nodes[src_local].qualified_name;
+  }
+
+  std::optional<NodeId> local_node_id(std::string_view qname) const {
+    auto it = local_by_qname.find(std::string(qname));
+
+    if (it == local_by_qname.end())
+      return std::nullopt;
+
+    return it->second;
+  }
+
+  const RawBinding *find_scope_binding(std::string_view scope,
+                                       std::string_view name) const {
+    auto scope_it = bindings_by_scope.find(std::string(scope));
+    if (scope_it == bindings_by_scope.end())
+      return nullptr;
+
+    auto binding_it = scope_it->second.find(std::string(name));
+    return binding_it == scope_it->second.end() ? nullptr : binding_it->second;
+  }
+
+  const RawBinding *find_binding(std::string_view name,
+                                 NodeId src_local) const {
+    if (src_local != kInvalidNodeId && src_local < synres.nodes.size()) {
+      std::string_view current = synres.nodes[src_local].qualified_name;
+
+      while (true) {
+        if (const RawBinding *binding = find_scope_binding(current, name))
+          return binding;
+
+        const auto dot = current.rfind('.');
+        if (dot == std::string_view::npos)
+          break;
+
+        current = current.substr(0, dot);
+      }
+    }
+
+    return find_scope_binding("", name);
   }
 
   void merge_imports(ImportTable &dst, const ImportTable &src) const {
@@ -476,13 +541,276 @@ struct SemanticResolver {
     return find_fuzzy(target, predicate);
   }
 
+  std::optional<NodeId> resolve_type(std::string_view raw_type,
+                                     NodeId context_src) const {
+    std::string_view type = strip_type_arguments(raw_type);
+
+    while (!type.empty() && (type.front() == ' ' || type.front() == '\t'))
+      type.remove_prefix(1);
+
+    while (!type.empty() && (type.back() == ' ' || type.back() == '\t'))
+      type.remove_suffix(1);
+
+    if (type.empty())
+      return std::nullopt;
+
+    return resolve_target(type, context_src, is_class, false, false);
+  }
+
+  std::optional<NodeId> resolve_binding_type(std::string_view name,
+                                             NodeId src_local) const {
+    const RawBinding *binding = find_binding(name, src_local);
+
+    if (!binding || !binding->is_call || binding->target.empty())
+      return std::nullopt;
+
+    if (auto class_id = resolve_target(binding->target, binding->scope_local,
+                                       is_class, false, false))
+      return class_id;
+
+    auto callee = resolve_target(binding->target, binding->scope_local,
+                                 is_callable, false, false);
+
+    if (!callee)
+      return std::nullopt;
+
+    const Node *callee_node = graph.node(*callee);
+
+    if (!callee_node)
+      return std::nullopt;
+
+    auto return_type = return_type_by_qname.find(callee_node->qualified_name);
+
+    if (return_type == return_type_by_qname.end())
+      return std::nullopt;
+
+    NodeId context = binding->scope_local;
+
+    if (auto callee_local = local_node_id(callee_node->qualified_name))
+      context = *callee_local;
+
+    return resolve_type(return_type->second, context);
+  }
+
+  void ensure_graph_base_cache() const {
+    if (graph_base_cache_built)
+      return;
+
+    graph_base_cache_built = true;
+
+    for (const Edge &edge : graph.edges) {
+      if (edge.kind != EdgeKind::Inherits)
+        continue;
+
+      const Node *base = graph.node(edge.dst);
+
+      if (!base || base->kind != NodeKind::Class)
+        continue;
+
+      auto &bases = graph_base_cache[edge.src];
+      if (std::ranges::find(bases, base->id) == bases.end())
+        bases.push_back(base->id);
+    }
+  }
+
+  std::vector<NodeId> class_bases(NodeId class_id) const {
+    ensure_graph_base_cache();
+
+    std::vector<NodeId> bases;
+    std::unordered_set<NodeId> seen;
+    const Node *class_node = graph.node(class_id);
+
+    if (!class_node)
+      return bases;
+
+    if (auto it = graph_base_cache.find(class_id);
+        it != graph_base_cache.end()) {
+      for (NodeId base_id : it->second) {
+        if (seen.insert(base_id).second)
+          bases.push_back(base_id);
+      }
+    }
+
+    if (auto local_id = local_node_id(class_node->qualified_name)) {
+      for (const RawRef &ref : synres.unresolved_refs) {
+        if (ref.kind != EdgeKind::Inherits || ref.src_local != *local_id)
+          continue;
+
+        if (auto base_id = resolve_inherit(ref)) {
+          const Node *base = graph.node(*base_id);
+
+          if (base && base->kind == NodeKind::Class &&
+              seen.insert(base->id).second)
+            bases.push_back(base->id);
+        }
+      }
+    }
+
+    return bases;
+  }
+
+  struct MemberHit {
+    NodeId node = kInvalidNodeId;
+    NodeId owner = kInvalidNodeId;
+  };
+
+  template <typename Predicate>
+  std::optional<MemberHit> find_direct_member(NodeId class_id,
+                                              std::string_view name,
+                                              Predicate predicate) const {
+    const Node *class_node = graph.node(class_id);
+
+    if (!class_node)
+      return std::nullopt;
+
+    if (const RawBinding *binding =
+            find_scope_binding(class_node->qualified_name, name)) {
+      if (!binding->is_call) {
+        if (auto target = resolve_target(binding->target, binding->scope_local,
+                                         predicate, false, false))
+          return MemberHit{.node = *target, .owner = class_id};
+      }
+    }
+
+    for (EdgeId eid : graph.out_edges(class_id)) {
+      const Edge &edge = graph.edges[eid];
+
+      if (edge.kind != EdgeKind::Contains)
+        continue;
+
+      const Node *child = graph.node(edge.dst);
+
+      if (!child || child->name != name)
+        continue;
+
+      if (predicate(child->kind))
+        return MemberHit{.node = child->id, .owner = class_id};
+
+      if (child->kind == NodeKind::Variable) {
+        for (EdgeId alias_eid : graph.out_edges(child->id)) {
+          const Edge &alias_edge = graph.edges[alias_eid];
+
+          if (alias_edge.kind != EdgeKind::References)
+            continue;
+
+          const Node *target = graph.node(alias_edge.dst);
+
+          if (target && predicate(target->kind))
+            return MemberHit{.node = target->id, .owner = class_id};
+        }
+      }
+    }
+
+    return std::nullopt;
+  }
+
+  template <typename Predicate>
+  std::optional<MemberHit>
+  find_member_on_hierarchy(NodeId class_id, std::string_view name,
+                           Predicate predicate,
+                           std::unordered_set<NodeId> &visited) const {
+    if (!visited.insert(class_id).second)
+      return std::nullopt;
+
+    if (auto direct = find_direct_member(class_id, name, predicate))
+      return direct;
+
+    for (NodeId base_id : class_bases(class_id)) {
+      if (auto inherited =
+              find_member_on_hierarchy(base_id, name, predicate, visited))
+        return inherited;
+    }
+
+    return std::nullopt;
+  }
+
+  template <typename Predicate>
+  std::optional<NodeId> find_unique_override(NodeId owner,
+                                             std::string_view name,
+                                             Predicate predicate) const {
+    std::vector<NodeId> overrides;
+
+    for (const Node &node : graph.nodes) {
+      if (node.kind != NodeKind::Class || node.id == owner)
+        continue;
+
+      bool derives = false;
+
+      for (NodeId base : class_bases(node.id)) {
+        if (base == owner) {
+          derives = true;
+          break;
+        }
+      }
+
+      if (!derives)
+        continue;
+
+      if (auto direct = find_direct_member(node.id, name, predicate);
+          direct && direct->owner == node.id) {
+        overrides.push_back(direct->node);
+      }
+    }
+
+    std::sort(overrides.begin(), overrides.end());
+    overrides.erase(std::unique(overrides.begin(), overrides.end()),
+                    overrides.end());
+
+    if (overrides.size() == 1)
+      return overrides.front();
+
+    return std::nullopt;
+  }
+
+  std::optional<NodeId> resolve_class_method(NodeId class_id,
+                                             std::string_view name) const {
+    std::unordered_set<NodeId> visited;
+    auto hit = find_member_on_hierarchy(class_id, name, is_callable, visited);
+
+    if (!hit)
+      return std::nullopt;
+
+    if (auto override_id = find_unique_override(hit->owner, name, is_callable))
+      return override_id;
+
+    return hit->node;
+  }
+
+  std::optional<NodeId> resolve_receiver_type(std::string_view receiver,
+                                              NodeId src_local) const {
+    if (receiver == "self" || receiver == "cls")
+      return enclosing_class(src_local);
+
+    if (auto binding_type = resolve_binding_type(receiver, src_local))
+      return binding_type;
+
+    return resolve_target(receiver, src_local, is_class, false, false);
+  }
+
   std::optional<NodeId> resolve_call(const RawRef &ref) const {
     if (ref.target.find('(') != std::string::npos ||
         ref.target.find('[') != std::string::npos) {
       return std::nullopt;
     }
 
-    return resolve_target(ref.target, ref.src_local, is_callable, false, true);
+    const auto dot = ref.target.rfind('.');
+
+    if (dot != std::string::npos && dot > 0 && dot + 1 < ref.target.size()) {
+      const std::string_view receiver(ref.target.data(), dot);
+      const std::string_view member =
+          std::string_view(ref.target).substr(dot + 1);
+
+      if (auto class_id = resolve_receiver_type(receiver, ref.src_local)) {
+        if (auto method = resolve_class_method(*class_id, member))
+          return method;
+
+        return std::nullopt;
+      }
+    }
+
+    const bool dotted = ref.target.find('.') != std::string::npos;
+    return resolve_target(ref.target, ref.src_local, is_callable, false,
+                          !dotted);
   }
 
   std::optional<NodeId> resolve_inherit(const RawRef &ref) const {
@@ -491,12 +819,14 @@ struct SemanticResolver {
     if (target.empty())
       return std::nullopt;
 
-    return resolve_target(target, ref.src_local, is_class, false, true);
+    const bool dotted = target.find('.') != std::string::npos;
+    return resolve_target(target, ref.src_local, is_class, false, !dotted);
   }
 
   std::optional<NodeId> resolve_reference(const RawRef &ref) const {
+    const bool dotted = ref.target.find('.') != std::string::npos;
     return resolve_target(ref.target, ref.src_local, is_reference_target, true,
-                          true);
+                          !dotted);
   }
 
   SemaResult resolve() const {

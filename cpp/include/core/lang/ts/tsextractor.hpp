@@ -35,6 +35,21 @@ struct RawImport {
   std::string default_snippet = "";
 };
 
+struct RawBinding {
+  NodeId scope_local = kInvalidNodeId;
+  NodeId node_local = kInvalidNodeId;
+  std::string name;
+  std::string target;
+  bool is_call = false;
+  EdgeLocation location{};
+  std::string default_snippet = "";
+};
+
+struct RawReturnType {
+  NodeId node_local = kInvalidNodeId;
+  std::string target;
+};
+
 struct SynResult {
 private:
   struct TSTreeDeleter {
@@ -49,6 +64,8 @@ public:
   std::vector<LocalEdge> local_edges;
   std::vector<RawRef> unresolved_refs;
   std::vector<RawImport> imports;
+  std::vector<RawBinding> bindings;
+  std::vector<RawReturnType> return_types;
 
   std::unique_ptr<TSTree, TSTreeDeleter> tstree;
 };

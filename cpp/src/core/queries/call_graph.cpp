@@ -18,6 +18,7 @@ struct CGNode {
   std::uint64_t id;
   std::string file;
   std::uint64_t line;
+  std::uint64_t end_line;
   std::string name;
   std::string qualified_name;
   NodeKind kind;
@@ -49,6 +50,7 @@ nlohmann::ordered_json to_json(const CallGraphResult &result) {
         {"id", node.id},
         {"file", node.file},
         {"line", node.line},
+        {"end_line", node.end_line},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
@@ -102,6 +104,7 @@ nlohmann::ordered_json call_graph(const Graph &graph,
         .id = json_node_id,
         .file = file ? file->path : "",
         .line = node->start_line,
+        .end_line = node->end_line,
         .name = node->name,
         .qualified_name = node->qualified_name,
         .kind = node->kind,
@@ -143,6 +146,7 @@ nlohmann::ordered_json call_graph(const Graph &graph,
             .id = json_node_id,
             .file = file ? file->path : "",
             .line = callee->start_line,
+            .end_line = callee->end_line,
             .name = callee->name,
             .qualified_name = callee->qualified_name,
             .kind = callee->kind,

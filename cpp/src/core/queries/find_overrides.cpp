@@ -16,6 +16,7 @@ namespace {
 struct OverrideNode {
   std::string file;
   std::uint64_t line;
+  std::uint64_t end_line;
   std::string name;
   std::string qualified_name;
   NodeKind kind;
@@ -37,6 +38,7 @@ nlohmann::ordered_json to_json(const FindOverridesResult &result) {
     out["nodes"].push_back({
         {"file", node.file},
         {"line", node.line},
+        {"end_line", node.end_line},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
@@ -99,6 +101,7 @@ void collect_methods(const Graph &graph, NodeId class_id,
     nodes.push_back(OverrideNode{
         .file = file ? file->path : "",
         .line = method->start_line,
+        .end_line = method->end_line,
         .name = method->name,
         .qualified_name = method->qualified_name,
         .kind = method->kind,

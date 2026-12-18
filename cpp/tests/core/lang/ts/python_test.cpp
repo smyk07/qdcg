@@ -1011,3 +1011,109 @@ TEST_CASE("PythonTSExtractor: extracts generic decorator metadata") {
   REQUIRE(self != nullptr);
   CHECK(self->decorators.empty());
 }
+
+TEST_CASE("PythonTSExtractor: resolves inferred instance and inherited calls") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-sema-instances";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "class Session:\n"
+         "    def request(self):\n"
+         "        pass\n"
+         "    def get(self):\n"
+         "        pass\n"
+         "\n"
+         "class BaseAdapter:\n"
+         "    def send(self):\n"
+         "        raise NotImplementedError\n"
+         "\n"
+         "class HTTPAdapter(BaseAdapter):\n"
+         "    def send(self):\n"
+         "        pass\n"
+         "\n"
+         "class Client:\n"
+         "    def get_adapter(self) -> BaseAdapter:\n"
+         "        raise NotImplementedError\n"
+         "    def send(self):\n"
+         "        adapter = self.get_adapter()\n"
+         "        adapter.send()\n"
+         "\n"
+         "class Apply:\n"
+         "    def agg(self):\n"
+         "        pass\n"
+         "\n"
+         "class GroupByApply(Apply):\n"
+         "    def run(self):\n"
+         "        op = GroupByApply()\n"
+         "        op.agg()\n"
+         "\n"
+         "class DataFrameGroupBy:\n"
+         "    def aggregate(self):\n"
+         "        pass\n"
+         "    agg = aggregate\n"
+         "    def run(self):\n"
+         "        self.agg()\n"
+         "\n"
+         "def api_request():\n"
+         "    with Session() as session:\n"
+         "        session.request()\n"
+         "\n"
+         "def unknown(obj):\n"
+         "    obj.get()\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+
+  Graph graph;
+  std::vector<NodeId> local_to_global;
+  add_syn_to_graph(graph, repo, file, syn, local_to_global);
+  graph.build_indexes();
+
+  auto sema = ex.extract_sema(graph, file, syn);
+  std::filesystem::remove_all(repo);
+
+  auto local_index = [&](std::string_view qualified_name) -> NodeId {
+    for (NodeId i = 0; i < syn.nodes.size(); ++i) {
+      if (syn.nodes[i].qualified_name == qualified_name)
+        return i;
+    }
+    return kInvalidNodeId;
+  };
+
+  auto global_index = [&](std::string_view qualified_name) -> NodeId {
+    auto ids = graph.find_exact(qualified_name);
+    REQUIRE(ids.size() == 1);
+    return ids.front();
+  };
+
+  auto has_call = [&](std::string_view source, std::string_view target) {
+    const NodeId src = local_index(source);
+    const NodeId dst = global_index(target);
+
+    return std::ranges::any_of(sema.edges, [&](const lang::ts::SemaEdge &edge) {
+      return edge.src_local == src && edge.dst == dst &&
+             edge.kind == EdgeKind::Calls;
+    });
+  };
+
+  CHECK(has_call("test.api_request", "test.Session.request"));
+  CHECK(has_call("test.Client.send", "test.HTTPAdapter.send"));
+  CHECK(has_call("test.GroupByApply.run", "test.Apply.agg"));
+  CHECK(
+      has_call("test.DataFrameGroupBy.run", "test.DataFrameGroupBy.aggregate"));
+
+  const NodeId unknown = local_index("test.unknown");
+  const NodeId session_get = global_index("test.Session.get");
+  const NodeId session_request = global_index("test.Session.request");
+  CHECK(std::none_of(sema.edges.begin(), sema.edges.end(),
+                     [&](const lang::ts::SemaEdge &edge) {
+                       return edge.src_local == unknown &&
+                              edge.kind == EdgeKind::Calls &&
+                              (edge.dst == session_get ||
+                               edge.dst == session_request);
+                     }));
+}

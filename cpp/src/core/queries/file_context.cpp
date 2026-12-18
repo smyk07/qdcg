@@ -13,6 +13,8 @@ namespace qdcg::core::queries {
 namespace {
 
 struct FileContextNode {
+  std::string file;
+  std::uint64_t line;
   std::uint64_t start_line;
   std::uint64_t end_line;
   std::string name;
@@ -34,6 +36,8 @@ nlohmann::ordered_json to_json(const FileContextResult &result) {
 
   for (const auto &node : result.nodes) {
     out["nodes"].push_back({
+        {"file", node.file},
+        {"line", node.line},
         {"start_line", node.start_line},
         {"end_line", node.end_line},
         {"name", node.name},
@@ -67,6 +71,17 @@ nlohmann::ordered_json file_context(const Graph &graph,
   }
 
   if (file_node_id == kInvalidNodeId) {
+    for (NodeId nid : resolve_file_candidates(graph, query.symbol)) {
+      const Node *node = graph.node(nid);
+
+      if (node && node->kind == NodeKind::File) {
+        file_node_id = nid;
+        break;
+      }
+    }
+  }
+
+  if (file_node_id == kInvalidNodeId) {
     return make_success_response("file_context", to_json(FileContextResult{}));
   }
 
@@ -83,6 +98,8 @@ nlohmann::ordered_json file_context(const Graph &graph,
       continue;
 
     nodes.push_back(FileContextNode{
+        .file = file->path,
+        .line = node.start_line,
         .start_line = node.start_line,
         .end_line = node.end_line,
         .name = node.name,

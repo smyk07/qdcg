@@ -14,11 +14,14 @@ qdcg --list-queries
 
 All query operations are read-only and use the snapshot currently loaded by the project worker. Run `qdcg index --repo PATH` before the first query if no snapshot exists and after source changes; query execution does not reindex. `-c` / `--context` affects snippet-bearing queries, the traversal depth of `call_graph` / `find_dependents`, and the top-N limit of `find_most_called`; it is ignored by other operations.
 
-Node-returning query results include:
+Symbol-returning query results include:
 
-- `visibility`: `unknown`, `public`, `protected`, `private`, `package_private`, or `internal`
+- `file`, `name`, `line`, `end_line`, and `qualified_name` (definition/file-context/file-summary results also retain `start_line`)
+- `kind`, and `visibility`: `unknown`, `public`, `protected`, `private`, `package_private`, or `internal`
 - `modifiers`: an array of active modifiers such as `static`, `async`, `abstract`, `override`, or `overload`
 - `decorators`: an array of `{name, args, line}` objects in declaration order, such as `{"name": "app.get", "args": "\"/\"", "line": 12}`. Omitted by `find_imports` and `find_importers` (file nodes).
+
+Qualified names use repo-relative directory paths (for example `src.requests.api.request`); unambiguous path suffixes such as `requests.api.request` also resolve.
 
 ## `find_def`
 
@@ -28,7 +31,7 @@ Find a definition by exact qualified name, then fall back to fuzzy name matching
 qdcg query find_def pkg.module.function -c 2
 ```
 
-Returns definitions with file, line range, node kind, qualified name, and an optional snippet.
+Returns definitions with file, name, line/start line, end line, node kind, qualified name, and an optional snippet.
 
 ## `find_symbols`
 
@@ -76,7 +79,7 @@ Find incoming references, calls, imports, and inheritance edges for a symbol.
 qdcg query find_refs pkg.module.function
 ```
 
-Returns references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
+Returns semantic references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet; structural `contains`/`defines` edges are excluded. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
 
 ## `find_callers`
 
@@ -196,7 +199,7 @@ List extracted non-file nodes in an exact file path, sorted by start line.
 qdcg query file_context path/to/file.py
 ```
 
-Returns `nodes` with start line, end line, name, qualified name, and kind.
+Returns `nodes` with file, line/start line, end line, name, qualified name, kind, visibility, modifiers, and decorators.
 
 ## `find_enclosing_symbol`
 

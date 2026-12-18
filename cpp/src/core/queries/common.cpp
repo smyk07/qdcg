@@ -112,6 +112,28 @@ std::vector<NodeId> resolve_symbol_candidates(const Graph &graph,
     candidates.assign(fuzzy.begin(), fuzzy.end());
   }
 
+  if (candidates.empty() && symbol.find('.') != std::string_view::npos) {
+    for (const Node &node : graph.nodes) {
+      if (node.qualified_name.size() <= symbol.size() ||
+          !node.qualified_name.ends_with(symbol))
+        continue;
+
+      const std::size_t boundary = node.qualified_name.size() - symbol.size();
+      if (node.qualified_name[boundary - 1] != '.')
+        continue;
+
+      candidates.push_back(node.id);
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [&](NodeId a, NodeId b) {
+      const Node *na = graph.node(a);
+      const Node *nb = graph.node(b);
+      if (!na || !nb)
+        return a < b;
+      return na->qualified_name < nb->qualified_name;
+    });
+  }
+
   return candidates;
 }
 
@@ -150,6 +172,50 @@ std::vector<NodeId> resolve_file_candidates(const Graph &graph,
       for (NodeId id : graph.find_exact(path))
         add_file(id);
     }
+  }
+
+  if (candidates.empty()) {
+    const auto matches_suffix = [](std::string_view path,
+                                   std::string_view suffix) {
+      if (suffix.empty())
+        return false;
+
+      if (path == suffix)
+        return true;
+
+      return path.size() > suffix.size() && path.ends_with(suffix) &&
+             path[path.size() - suffix.size() - 1] == '/';
+    };
+
+    std::vector<std::string> suffix_paths;
+    if (!normalized.empty() && normalized != ".")
+      suffix_paths.push_back(normalized);
+    if (!module_path.empty()) {
+      suffix_paths.push_back(module_path + ".py");
+      suffix_paths.push_back(module_path + "/__init__.py");
+    }
+
+    std::vector<NodeId> matched_files;
+    for (const FileRecord &file : graph.files) {
+      if (std::any_of(suffix_paths.begin(), suffix_paths.end(),
+                      [&](const std::string &suffix) {
+                        return matches_suffix(file.path, suffix);
+                      })) {
+        matched_files.push_back(file.id);
+      }
+    }
+
+    std::sort(matched_files.begin(), matched_files.end(),
+              [&](NodeId a, NodeId b) {
+                const FileRecord *fa = graph.file(a);
+                const FileRecord *fb = graph.file(b);
+                if (!fa || !fb)
+                  return a < b;
+                return fa->path < fb->path;
+              });
+
+    for (NodeId id : matched_files)
+      add_file(id);
   }
 
   if (candidates.empty()) {

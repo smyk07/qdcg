@@ -75,6 +75,11 @@ nlohmann::ordered_json find_refs(const Graph &graph,
 
     for (EdgeId eid : graph.in_edges(target)) {
       const Edge &edge = graph.edges[eid];
+
+      if (edge.kind == EdgeKind::Contains || edge.kind == EdgeKind::Defines ||
+          edge.kind == EdgeKind::Unspecified)
+        continue;
+
       const Node *src = graph.node(edge.src);
 
       if (!src)

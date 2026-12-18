@@ -491,6 +491,136 @@ NodeId nearest_local_definition(
   return kInvalidNodeId;
 }
 
+std::string trimmed_text(TSNode node, std::string_view source) {
+  std::string_view text = node_text(node, source);
+
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t' ||
+                           text.front() == '\r' || text.front() == '\n'))
+    text.remove_prefix(1);
+
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' ||
+                           text.back() == '\r' || text.back() == '\n'))
+    text.remove_suffix(1);
+
+  return std::string(text);
+}
+
+std::optional<std::string> simple_binding_name(TSNode target,
+                                               std::string_view source) {
+  if (ts_node_is_null(target))
+    return std::nullopt;
+
+  if (std::string_view(ts_node_type(target)) == "identifier")
+    return trimmed_text(target, source);
+
+  if (std::string_view(ts_node_type(target)) == "as_pattern_target") {
+    TSNode identifier = find_first_of_type(target, "identifier");
+
+    if (!ts_node_is_null(identifier))
+      return trimmed_text(identifier, source);
+
+    std::string text = trimmed_text(target, source);
+
+    if (!text.empty() && text.find_first_of(" \t\r\n") == std::string::npos)
+      return text;
+  }
+
+  return std::nullopt;
+}
+
+TSNode unwrap_parenthesized(TSNode node) {
+  while (!ts_node_is_null(node) &&
+         std::string_view(ts_node_type(node)) == "parenthesized_expression") {
+    TSNode child{};
+    const std::uint32_t count = ts_node_child_count(node);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const TSNode candidate = ts_node_child(node, i);
+
+      if (ts_node_is_named(candidate)) {
+        child = candidate;
+        break;
+      }
+    }
+
+    if (ts_node_is_null(child))
+      break;
+
+    node = child;
+  }
+
+  return node;
+}
+
+std::optional<std::string>
+expression_target(TSNode expression, std::string_view source, bool &is_call) {
+  expression = unwrap_parenthesized(expression);
+
+  if (ts_node_is_null(expression))
+    return std::nullopt;
+
+  const std::string_view type = ts_node_type(expression);
+
+  if (type == "call") {
+    TSNode function = child_by_field(expression, "function");
+
+    if (ts_node_is_null(function))
+      return std::nullopt;
+
+    function = unwrap_parenthesized(function);
+
+    if (ts_node_is_null(function) ||
+        (std::string_view(ts_node_type(function)) != "identifier" &&
+         std::string_view(ts_node_type(function)) != "attribute"))
+      return std::nullopt;
+
+    std::string target = trimmed_text(function, source);
+    if (target.empty())
+      return std::nullopt;
+
+    is_call = true;
+    return target;
+  }
+
+  if (type == "identifier" || type == "attribute") {
+    std::string target = trimmed_text(expression, source);
+    if (target.empty())
+      return std::nullopt;
+
+    is_call = false;
+    return target;
+  }
+
+  return std::nullopt;
+}
+
+void append_binding_fact(
+    TSNode statement, TSNode target_node, TSNode value_node,
+    std::string_view source,
+    const std::unordered_map<std::uint32_t, NodeId> &local_defs,
+    NodeId node_local, SynResult &res) {
+  auto name = simple_binding_name(target_node, source);
+  if (!name)
+    return;
+
+  bool is_call = false;
+  auto target = expression_target(value_node, source, is_call);
+  if (!target)
+    return;
+
+  const EdgeLocation location = edge_location(value_node);
+  res.bindings.push_back({
+      .scope_local = nearest_local_definition(statement, local_defs),
+      .node_local = node_local,
+      .name = std::move(*name),
+      .target = std::move(*target),
+      .is_call = is_call,
+      .location = location,
+      .default_snippet =
+          get_default_snippet(source, location.line, location.line),
+  });
+}
+
 void append_call_ref(
     TSNode call, std::string_view source,
     const std::unordered_map<std::uint32_t, NodeId> &local_defs,
@@ -950,6 +1080,19 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
           make_node(n, n_name, function_kind(n), source, module));
       local_defs.emplace(ts_node_start_byte(n), local);
       binding_names.insert(ts_node_start_byte(n_name));
+
+      TSNode return_type = child_by_field(n, "return_type");
+
+      if (!ts_node_is_null(return_type)) {
+        std::string target = trimmed_text(return_type, source);
+
+        if (!target.empty())
+          res.return_types.push_back({
+              .node_local = local,
+              .target = std::move(target),
+          });
+      }
+
       append_function_parameters(n, source, module, res.nodes, &binding_names);
     }
 
@@ -959,8 +1102,18 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
         return binding_prefix(n, name, source, module, declarations);
       };
 
+      const NodeId before = res.nodes.size();
       append_binding_nodes(left, n, NodeKind::Variable, source, res.nodes,
                            prefix_for, &binding_names);
+      const NodeId created =
+          res.nodes.size() == before + 1 ? before : kInvalidNodeId;
+
+      if (t == "assignment") {
+        TSNode right = child_by_field(n, "right");
+
+        if (!ts_node_is_null(right))
+          append_binding_fact(n, left, right, source, local_defs, created, res);
+      }
     }
 
     else if (t == "for_statement") {
@@ -979,8 +1132,29 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
         return binding_prefix(n, name, source, module, declarations);
       };
 
+      const NodeId before = res.nodes.size();
       append_binding_nodes(alias, n, NodeKind::Variable, source, res.nodes,
                            prefix_for, &binding_names);
+      const NodeId created =
+          res.nodes.size() == before + 1 ? before : kInvalidNodeId;
+
+      if (t == "as_pattern") {
+        TSNode value{};
+        const std::uint32_t count = ts_node_child_count(n);
+
+        for (std::uint32_t i = 0; i < count; ++i) {
+          const TSNode child = ts_node_child(n, i);
+
+          if (ts_node_is_named(child) && !ts_node_eq(child, alias)) {
+            value = child;
+            break;
+          }
+        }
+
+        if (!ts_node_is_null(value))
+          append_binding_fact(n, alias, value, source, local_defs, created,
+                              res);
+      }
     }
 
     else if (t == "named_expression") {

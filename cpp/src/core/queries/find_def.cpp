@@ -14,6 +14,8 @@ namespace {
 
 struct Definition {
   std::string file;
+  std::string name;
+  std::uint64_t line;
   std::uint64_t start_line;
   std::uint64_t end_line;
   NodeKind kind;
@@ -34,6 +36,8 @@ nlohmann::ordered_json to_json(const FindDefResult &result) {
   for (const auto &definition : result.defs) {
     nlohmann::ordered_json item = {
         {"file", definition.file},
+        {"name", definition.name},
+        {"line", definition.line},
         {"start_line", definition.start_line},
         {"end_line", definition.end_line},
         {"kind", qdcg::core::queries::to_json(definition.kind)},
@@ -70,6 +74,8 @@ nlohmann::ordered_json find_def(const Graph &graph, const QueryRequest &query) {
 
     defs.push_back(Definition{
         .file = file->path,
+        .name = node->name,
+        .line = node->start_line,
         .start_line = node->start_line,
         .end_line = node->end_line,
         .kind = node->kind,

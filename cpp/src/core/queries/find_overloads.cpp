@@ -16,6 +16,7 @@ namespace {
 struct OverloadNode {
   std::string file;
   std::uint64_t line;
+  std::uint64_t end_line;
   std::string name;
   std::string qualified_name;
   NodeKind kind;
@@ -38,6 +39,7 @@ nlohmann::ordered_json to_json(const FindOverloadsResult &result) {
     out["nodes"].push_back({
         {"file", node.file},
         {"line", node.line},
+        {"end_line", node.end_line},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
@@ -90,6 +92,7 @@ nlohmann::ordered_json find_overloads(const Graph &graph,
       nodes.push_back(OverloadNode{
           .file = file ? file->path : "",
           .line = node->start_line,
+          .end_line = node->end_line,
           .name = node->name,
           .qualified_name = node->qualified_name,
           .kind = node->kind,

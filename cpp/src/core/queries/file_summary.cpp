@@ -15,6 +15,8 @@ namespace qdcg::core::queries {
 namespace {
 
 struct SummarySymbol {
+  std::string file;
+  std::uint64_t line;
   std::uint64_t start_line;
   std::uint64_t end_line;
   std::string name;
@@ -52,6 +54,8 @@ nlohmann::ordered_json to_json(const FileSummaryResult &result) {
 
   for (const auto &symbol : result.symbols) {
     symbols.push_back({
+        {"file", symbol.file},
+        {"line", symbol.line},
         {"start_line", symbol.start_line},
         {"end_line", symbol.end_line},
         {"name", symbol.name},
@@ -186,6 +190,8 @@ nlohmann::ordered_json file_summary(const Graph &graph,
       continue;
 
     symbols.push_back(SummarySymbol{
+        .file = file->path,
+        .line = node->start_line,
         .start_line = node->start_line,
         .end_line = node->end_line,
         .name = node->name,

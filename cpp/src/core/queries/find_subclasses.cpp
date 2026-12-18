@@ -15,6 +15,7 @@ namespace {
 struct ClassNode {
   std::string file;
   std::uint64_t line;
+  std::uint64_t end_line;
   std::string name;
   std::string qualified_name;
   NodeKind kind;
@@ -37,6 +38,7 @@ nlohmann::ordered_json to_json(const FindSubclassesResult &result) {
     nlohmann::ordered_json item = {
         {"file", node.file},
         {"line", node.line},
+        {"end_line", node.end_line},
         {"name", node.name},
         {"qualified_name", node.qualified_name},
         {"kind", qdcg::core::queries::to_json(node.kind)},
@@ -84,6 +86,7 @@ nlohmann::ordered_json find_subclasses(const Graph &graph,
         nodes.push_back(ClassNode{
             .file = file ? file->path : "",
             .line = derived->start_line,
+            .end_line = derived->end_line,
             .name = derived->name,
             .qualified_name = derived->qualified_name,
             .kind = derived->kind,

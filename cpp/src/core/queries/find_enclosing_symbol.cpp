@@ -91,6 +91,17 @@ nlohmann::ordered_json find_enclosing_symbol(const Graph &graph,
     }
   }
 
+  if (file_node_id == kInvalidNodeId) {
+    for (NodeId nid : resolve_file_candidates(graph, location->path)) {
+      const Node *node = graph.node(nid);
+
+      if (node && node->kind == NodeKind::File) {
+        file_node_id = nid;
+        break;
+      }
+    }
+  }
+
   if (file_node_id == kInvalidNodeId)
     return make_success_response(
         "find_enclosing_symbol",
@@ -122,6 +133,7 @@ nlohmann::ordered_json find_enclosing_symbol(const Graph &graph,
   if (best) {
     nlohmann::ordered_json item = {
         {"file", file->path},
+        {"line", best->start_line},
         {"start_line", best->start_line},
         {"end_line", best->end_line},
         {"name", best->name},

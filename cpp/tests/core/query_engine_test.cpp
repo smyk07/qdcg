@@ -370,21 +370,14 @@ TEST_CASE("find_refs: returns incoming edges grouped by file") {
   auto r = q.exec_query(QueryRequest{.op = "find_refs", .symbol = "a.foo"});
 
   CHECK(r["status"] == true);
-  REQUIRE(r["results"].size() == 2);
-
-  auto it = std::find_if(r["results"].begin(), r["results"].end(),
-                         [](const auto &e) { return e["file"] == "b.py"; });
-
-  REQUIRE(it != r["results"].end());
-  REQUIRE((*it)["references"].size() == 1);
-  CHECK((*it)["references"][0]["line"] == 42);
-  CHECK((*it)["references"][0]["kind"] == "calls");
-
-  auto it_a = std::find_if(r["results"].begin(), r["results"].end(),
-                           [](const auto &e) { return e["file"] == "a.py"; });
-
-  REQUIRE(it_a != r["results"].end());
-  CHECK((*it_a)["references"][0]["kind"] == "contains");
+  REQUIRE(r["results"].size() == 1);
+  CHECK(r["results"][0]["file"] == "b.py");
+  REQUIRE(r["results"][0]["references"].size() == 1);
+  CHECK(r["results"][0]["references"][0]["line"] == 42);
+  CHECK(r["results"][0]["references"][0]["kind"] == "calls");
+  CHECK(std::none_of(r["results"][0]["references"].begin(),
+                     r["results"][0]["references"].end(),
+                     [](const auto &e) { return e["kind"] == "contains"; }));
 }
 
 TEST_CASE("find_refs: multiple references in same file are grouped") {
@@ -2527,4 +2520,110 @@ TEST_CASE("find_dependents: reverse traverses dependency edges") {
   CHECK(unknown["status"] == true);
   CHECK(unknown["results"]["nodes"].empty());
   CHECK(unknown["results"]["edges"].empty());
+}
+
+TEST_CASE("queries: src layout fallback and standard node fields") {
+  Graph g;
+  auto fid = g.add_file(
+      {.path = "src/pkg/mod.py", .sha256 = "x", .language = Lang::Python});
+  auto file = g.add_node({.kind = NodeKind::File,
+                          .name = "mod.py",
+                          .qualified_name = "src/pkg/mod.py",
+                          .file_id = fid,
+                          .start_line = 1,
+                          .end_line = 20});
+  auto func = g.add_node({.kind = NodeKind::Function,
+                          .name = "func",
+                          .qualified_name = "src.pkg.mod.func",
+                          .file_id = fid,
+                          .start_line = 2,
+                          .end_line = 5});
+  auto caller = g.add_node({.kind = NodeKind::Function,
+                            .name = "caller",
+                            .qualified_name = "src.pkg.mod.caller",
+                            .file_id = fid,
+                            .start_line = 8,
+                            .end_line = 10});
+  g.add_edge({.src = file, .dst = func, .kind = EdgeKind::Contains});
+  g.add_edge({.src = file, .dst = caller, .kind = EdgeKind::Contains});
+  g.add_edge({.src = caller,
+              .dst = func,
+              .kind = EdgeKind::Calls,
+              .location = {.line = 9, .column = 4}});
+  g.build_indexes();
+
+  QueryEngine q(g);
+
+  auto def =
+      q.exec_query(QueryRequest{.op = "find_def", .symbol = "pkg.mod.func"});
+  REQUIRE(def["results"].size() == 1);
+  CHECK(def["results"][0]["qualified_name"] == "src.pkg.mod.func");
+  CHECK(def["results"][0]["name"] == "func");
+  CHECK(def["results"][0]["line"] == 2);
+  CHECK(def["results"][0]["start_line"] == 2);
+  CHECK(def["results"][0]["end_line"] == 5);
+
+  auto symbols =
+      q.exec_query(QueryRequest{.op = "find_symbols", .symbol = "^func$"});
+  REQUIRE(symbols["results"]["nodes"].size() == 1);
+  CHECK(symbols["results"]["nodes"][0]["line"] == 2);
+  CHECK(symbols["results"]["nodes"][0]["end_line"] == 5);
+
+  auto context =
+      q.exec_query(QueryRequest{.op = "file_context", .symbol = "pkg/mod.py"});
+  REQUIRE(context["results"]["nodes"].size() == 2);
+  CHECK(context["results"]["nodes"][0]["file"] == "src/pkg/mod.py");
+  CHECK(context["results"]["nodes"][0]["line"] == 2);
+  CHECK(context["results"]["nodes"][0]["start_line"] == 2);
+  CHECK(context["results"]["nodes"][0]["end_line"] == 5);
+
+  auto summary =
+      q.exec_query(QueryRequest{.op = "file_summary", .symbol = "pkg.mod"});
+  CHECK(summary["results"]["file"] == "src/pkg/mod.py");
+  REQUIRE(summary["results"]["symbols"].size() == 2);
+  CHECK(summary["results"]["symbols"][0]["file"] == "src/pkg/mod.py");
+  CHECK(summary["results"]["symbols"][0]["line"] == 2);
+  CHECK(summary["results"]["symbols"][0]["start_line"] == 2);
+  CHECK(summary["results"]["symbols"][0]["end_line"] == 5);
+
+  auto enclosing = q.exec_query(
+      QueryRequest{.op = "find_enclosing_symbol", .symbol = "pkg/mod.py:3"});
+  REQUIRE(enclosing["results"]["nodes"].size() == 1);
+  CHECK(enclosing["results"]["nodes"][0]["file"] == "src/pkg/mod.py");
+  CHECK(enclosing["results"]["nodes"][0]["line"] == 2);
+  CHECK(enclosing["results"]["nodes"][0]["start_line"] == 2);
+  CHECK(enclosing["results"]["nodes"][0]["end_line"] == 5);
+
+  auto callers = q.exec_query(
+      QueryRequest{.op = "find_callers", .symbol = "pkg.mod.func"});
+  REQUIRE(callers["results"]["nodes"].size() == 1);
+  CHECK(callers["results"]["nodes"][0]["line"] == 8);
+  CHECK(callers["results"]["nodes"][0]["end_line"] == 10);
+
+  auto callees = q.exec_query(
+      QueryRequest{.op = "find_callees", .symbol = "pkg.mod.caller"});
+  REQUIRE(callees["results"]["nodes"].size() == 1);
+  CHECK(callees["results"]["nodes"][0]["line"] == 2);
+  CHECK(callees["results"]["nodes"][0]["end_line"] == 5);
+
+  auto graph = q.exec_query(
+      QueryRequest{.op = "call_graph", .symbol = "pkg.mod.caller"});
+  const auto &graph_nodes = graph["results"]["nodes"];
+  auto target = std::find_if(
+      graph_nodes.begin(), graph_nodes.end(), [](const auto &node) {
+        return node["qualified_name"] == "src.pkg.mod.func";
+      });
+  REQUIRE(target != graph_nodes.end());
+  CHECK((*target)["end_line"] == 5);
+
+  auto dependents = q.exec_query(QueryRequest{
+      .op = "find_dependents", .symbol = "pkg.mod.func", .context = 1});
+  const auto &dep_nodes = dependents["results"]["nodes"];
+  auto dependent =
+      std::find_if(dep_nodes.begin(), dep_nodes.end(), [](const auto &node) {
+        return node["qualified_name"] == "src.pkg.mod.caller";
+      });
+  REQUIRE(dependent != dep_nodes.end());
+  CHECK((*dependent)["line"] == 8);
+  CHECK((*dependent)["end_line"] == 10);
 }

@@ -35,6 +35,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
 
 - Output is JSON. Successful responses have `"status": true` and `"results"`; errors have `"status": false` and `"error"`.
 - File arguments use repo-relative filesystem paths, e.g. `src/requests/models.py`.
+- Symbol nodes include `file`, `name`, `line`, `end_line`, `qualified_name`, `kind`, `visibility`, `modifiers`, and `decorators`; definition/file-outline payloads also retain `start_line`.
 - Qualified symbol names use the **repo-relative directory path** with dots, not the importable Python package name. Include every directory between the repo root and the file; do not strip `src/` or other layout directories.
 - `-c` / `--context` meaning depends on the query:
   - Snippet queries (`find_def`, `find_refs`, `symbol_context`, `find_enclosing_symbol`): `-1` disables snippets, `0` returns stored snippet, positive adds surrounding lines.
@@ -56,7 +57,7 @@ qdcg builds qualified names from the path relative to the repository root:
 | `src/requests/__init__.py` | top-level `name` | `src.requests.name` (directory prefix only; no `.__init__`) |
 | `tests/test_requests.py` | `test_name` | `tests.test_requests.test_name` |
 
-Only include directories that exist in the repository path. For example, in a `src/`-layout repo, `requests.api.request` will not resolve; query `src.requests.api.request` instead. For a flat repo, `requests/api.py` becomes `requests.api.request`.
+Only include directories that exist in the repository path. For example, in a `src/`-layout repo, qdcg stores `src.requests.api.request`; querying `requests.api.request` also resolves via an unambiguous suffix fallback. Prefer the full repo-relative prefix when duplicate package paths could exist. For a flat repo, `requests/api.py` becomes `requests.api.request`.
 
 If the exact prefix is unknown, discover it before guessing:
 
@@ -93,6 +94,8 @@ Errors use `{"status": false, "error": "..."}`. The worker response does not inc
 ```json
 {
   "file": "pkg/mod.py",
+  "name": "func",
+  "line": 10,
   "start_line": 10,
   "end_line": 20,
   "kind": "function",
@@ -119,7 +122,7 @@ Errors use `{"status": false, "error": "..."}`. The worker response does not inc
 ]
 ```
 
-`references[].snippet` is optional. `find_refs` can include `kind: "contains"` entries.
+`references[].snippet` is optional. `find_refs` returns only semantic `calls`, `references`, `imports`, and `inherits` edges; structural `contains`/`defines` edges are excluded.
 
 ### Node-list payloads
 
@@ -127,15 +130,15 @@ Most queries return `results.nodes`. Symbol nodes use `file`, `line`, `name`, `q
 
 | Query | Payload / extra fields |
 | --- | --- |
-| `find_symbols`, `find_decorated` | `results.nodes`; `line` is start line only, no `end_line` |
-| `find_enclosing_symbol` | `results.nodes`; includes `file`, `start_line`, `end_line`, optional `snippet` |
+| `find_symbols`, `find_decorated` | `results.nodes`; includes `line` and `end_line` |
+| `find_enclosing_symbol` | `results.nodes`; includes `file`, `line`, `start_line`, `end_line`, optional `snippet` |
 | `find_most_called` | `results.nodes`; adds `call_count`, `caller_count` |
 | `find_callers`, `find_callees` | `results.nodes`; adds optional `call_sites: [{line, column}]` |
 | `find_imports`, `find_importers` | `results.nodes`; `kind: "file"`, optional `import_lines`; no `decorators` |
 | `find_superclasses`, `find_subclasses` | `results.nodes`; adds optional `base_lines` |
 | `find_overloads` | `results.nodes`; adds `role` (`overload` or `implementation`) |
 | `find_overrides` | `results.nodes`; no extra fields |
-| `file_context` | `results.nodes`; `start_line`, `end_line`, `name`, `qualified_name`, `kind`, visibility/modifiers/decorators; no `file` field |
+| `file_context` | `results.nodes`; `file`, `line`, `start_line`, `end_line`, `name`, `qualified_name`, `kind`, visibility/modifiers/decorators |
 
 Example `find_symbols` node:
 
@@ -143,6 +146,7 @@ Example `find_symbols` node:
 {
   "file": "pkg/mod.py",
   "line": 10,
+  "end_line": 20,
   "name": "func",
   "qualified_name": "pkg.mod.func",
   "kind": "function",
@@ -163,6 +167,7 @@ Example `find_symbols` node:
       "id": 0,
       "file": "pkg/mod.py",
       "line": 10,
+      "end_line": 20,
       "name": "func",
       "qualified_name": "pkg.mod.func",
       "kind": "function",
@@ -192,6 +197,8 @@ Example `find_symbols` node:
   "imports": [{"file": "pkg/other.py", "import_lines": [1]}],
   "symbols": [
     {
+      "file": "pkg/mod.py",
+      "line": 10,
       "start_line": 10,
       "end_line": 20,
       "name": "func",
@@ -334,12 +341,12 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 
 - Python is the supported language for symbols and semantic edges. JavaScript files appear as file nodes only.
 - Semantic edges cover resolved repository-internal symbols only; external/stdlib calls and imports are omitted.
-- `find_refs` may include structural `contains` edges; filter by `kind` when only semantic references matter.
 - `find_most_called` counts static call sites, ignores direct self-recursion, and reports both `call_count` and `caller_count`.
 - `find_decorated` matches decorator names without `@`; decorator arguments are preserved in each result's `decorators` array.
 - `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` is the dependent and `dst` is the dependency.
 - `find_imports` / `find_importers` only include resolved internal files.
 - Decorators are syntactic metadata, not proof of runtime behavior; aliases and dynamic expressions may not resolve semantically.
-- Qualified names follow repo-relative paths, so `src/`-layout repos usually require a `src.` prefix.
+- `find_callers` / `find_dependents` use receiver-type inference for local assignments, `with ... as`, return annotations, inherited methods, and simple aliases, but complex dynamic dispatch can still be missed.
+- Qualified names follow repo-relative paths (including `src/`); unambiguous suffix queries like `requests.api.request` also resolve, but prefer the full prefix in multi-root layouts.
 - Queries reflect the last explicit `qdcg index`; run it again after editing source files.
 - If a result is empty for a symbol that clearly exists, try the full qualified name with `find_def` or inspect the file with `file_summary`/`file_context` before assuming absence.
