@@ -39,6 +39,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
 qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
+qdcg query impact_analysis pkg.mod.func -c 3 --filter '{targets,summary,direct: direct_dependents[].{qualified_name,file,line},files: affected_files}'
 qdcg query file_summary pkg/mod.py --filter '{file,symbols: [symbols[].{name,qualified_name,line,end_line}]}'
 qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
 ```
@@ -130,10 +131,11 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 
 1. Start with `file_summary`, `symbol_context`, or `find_enclosing_symbol`/`find_symbols`.
 2. Resolve exact identity with `find_def` or `find_symbols`; if a query is empty, inspect the file/symbols rather than trying many name variants.
-3. Trace relationships once with `find_callers`/`find_callees`, then expand via `call_graph`/`find_dependents`; use `impact_analysis` for a summarized blast-radius report.
-4. Use `-c -1` for metadata-only snippets and `--filter` to keep output compact (preserve identity fields needed for follow-ups).
-5. Verify callers/dependents in source when dynamic dispatch is possible; stop querying once enough evidence exists.
-6. Avoid blindly probing aliases/inherited names; confirm resolved targets first. Fewer targeted queries beat exhaustive query loops.
+3. **Signature/impact questions:** run `impact_analysis <target> -c <depth>` once with a compact `--filter` (see Output Filtering above). Only drill into a specific node afterward with `find_callers`/`find_refs`/`find_dependents`; do not run `impact_analysis`, `find_dependents`, and `call_graph` for the same target unless the first result is insufficient.
+4. **Tracing questions:** use `find_callers`/`find_callees` once, then `call_graph`/`find_dependents` only if needed. Reuse returned paths instead of re-querying the same symbols.
+5. Use `-c -1` for metadata-only snippets and `--filter` to keep output compact. Preserve only identity fields needed for follow-ups.
+6. **Minimize redundant verification:** trust `file:line`/relations from resolved exact symbols. Verify in source only for dynamic dispatch/unknown receivers, ambiguous name matches, test fixtures/reexports, or key call sites that affect the conclusion. Do not re-grep every result.
+7. Stop querying once evidence is sufficient. Avoid blindly probing aliases/inherited names; confirm resolved targets first. Keep structural exploration to roughly 1–2 query rounds (at most ~3 before source reading); fewer targeted queries beat exhaustive loops.
 
 ## Limitations and Gotchas
 
