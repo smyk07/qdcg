@@ -337,6 +337,15 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 4. Use `symbol_context` when you need definitions, neighbors, and imports in one response.
 5. Keep output focused: prefer `-c -1` for metadata-only snippets, small depth values, and scoped `find_most_called` paths instead of whole-repo scans.
 
+### Avoid over-querying
+
+- **Start broad, not narrow:** use `file_summary` to orient in a file and `symbol_context` for a starting symbol before running many small guesses.
+- **Prefer fewer, targeted queries:** resolve the exact qualified name first, then query callers/callees/dependents once with a sensible depth. Avoid loops of exploratory queries over many candidate names.
+- **If a query returns empty:** inspect the file with `file_summary` / `file_context` or resolve the symbol with `find_symbols`, then retry with the correct qualified name instead of trying multiple name variants blindly.
+- **Do not probe aliases or inherited names blindly:** `agg = aggregate` or inherited `GroupByApply.agg` may resolve through inferred bindings/inheritance, but unnamed or dynamic aliases may not. Confirm the resolved target with `find_def`/`find_symbols`.
+- **Verify impact in source when dynamic dispatch is involved:** static `find_callers` / `find_dependents` can miss instance calls whose receiver type is unknown or include imperfect matches. Spot-check key callers/dependents in the source files before finalizing conclusions.
+- **Stop querying once you have enough evidence:** read the relevant source spans and synthesize the answer rather than executing another round of structural queries.
+
 ## Limitations and Gotchas
 
 - Python is the supported language for symbols and semantic edges. JavaScript files appear as file nodes only.
