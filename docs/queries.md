@@ -21,7 +21,7 @@ Symbol-returning query results include:
 - `modifiers`: an array of active modifiers such as `static`, `async`, `abstract`, `override`, or `overload`
 - `decorators`: an array of `{name, args, line}` objects in declaration order, such as `{"name": "app.get", "args": "\"/\"", "line": 12}`. Omitted by `find_imports` and `find_importers` (file nodes).
 
-Qualified names use repo-relative directory paths (for example `src.requests.api.request`); unambiguous path suffixes such as `requests.api.request` also resolve.
+Qualified names use repo-relative directory paths (for example `src.requests.api.request`); unambiguous path suffixes such as `requests.api.request` also resolve. Python semantic imports apply the same unique source-root fallback (`from requests.models import ...` resolves to `src.requests.models`), while ambiguous multi-root matches remain unresolved.
 
 ## `find_def`
 

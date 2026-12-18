@@ -1191,3 +1191,154 @@ TEST_CASE("PythonTSExtractor: from-import attributes submodules correctly") {
            edge.kind == EdgeKind::Calls;
   }));
 }
+
+TEST_CASE("PythonTSExtractor: resolves source-root import prefixes") {
+  auto repo =
+      std::filesystem::temp_directory_path() / "qdcg-ts-src-layout-imports";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo / "src" / "pkg");
+  std::filesystem::create_directories(repo / "tests");
+
+  auto init_file = repo / "src" / "pkg" / "__init__.py";
+  auto types_file = repo / "src" / "pkg" / "_types.py";
+  auto models_file = repo / "src" / "pkg" / "models.py";
+  auto runner_file = repo / "src" / "pkg" / "runner.py";
+  auto test_file = repo / "tests" / "test_app.py";
+
+  std::ofstream{init_file};
+  std::ofstream(types_file) << "def is_prepared():\n"
+                               "    pass\n";
+  std::ofstream(models_file) << "class PreparedRequest:\n"
+                                "    def prepare(self):\n"
+                                "        pass\n";
+  std::ofstream(runner_file) << "import pkg.models\n"
+                                "from pkg.models import PreparedRequest\n"
+                                "from . import _types as _t\n"
+                                "\n"
+                                "def run():\n"
+                                "    p = PreparedRequest()\n"
+                                "    p.prepare()\n"
+                                "    q = pkg.models.PreparedRequest()\n"
+                                "    q.prepare()\n"
+                                "    _t.is_prepared()\n";
+  std::ofstream(test_file) << "from pkg.models import PreparedRequest\n"
+                              "\n"
+                              "def test_run():\n"
+                              "    p = PreparedRequest()\n"
+                              "    p.prepare()\n";
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto init_syn = ex.extract_syn(init_file);
+  auto types_syn = ex.extract_syn(types_file);
+  auto models_syn = ex.extract_syn(models_file);
+  auto runner_syn = ex.extract_syn(runner_file);
+  auto test_syn = ex.extract_syn(test_file);
+
+  Graph graph;
+  std::vector<NodeId> init_ids;
+  std::vector<NodeId> types_ids;
+  std::vector<NodeId> models_ids;
+  std::vector<NodeId> runner_ids;
+  std::vector<NodeId> test_ids;
+
+  const NodeId init_node =
+      add_syn_to_graph(graph, repo, init_file, init_syn, init_ids);
+  const NodeId types_node =
+      add_syn_to_graph(graph, repo, types_file, types_syn, types_ids);
+  const NodeId models_node =
+      add_syn_to_graph(graph, repo, models_file, models_syn, models_ids);
+  add_syn_to_graph(graph, repo, runner_file, runner_syn, runner_ids);
+  add_syn_to_graph(graph, repo, test_file, test_syn, test_ids);
+  graph.build_indexes();
+
+  auto runner_sema = ex.extract_sema(graph, runner_file, runner_syn);
+  auto test_sema = ex.extract_sema(graph, test_file, test_syn);
+  std::filesystem::remove_all(repo);
+
+  auto local_index = [](const lang::ts::SynResult &syn,
+                        std::string_view qualified_name) -> NodeId {
+    for (NodeId i = 0; i < syn.nodes.size(); ++i) {
+      if (syn.nodes[i].qualified_name == qualified_name)
+        return i;
+    }
+    return kInvalidNodeId;
+  };
+
+  auto global_index = [&](std::string_view qualified_name) -> NodeId {
+    auto ids = graph.find_exact(qualified_name);
+    REQUIRE(ids.size() == 1);
+    return ids.front();
+  };
+
+  auto has_edge = [](const std::vector<lang::ts::SemaEdge> &edges, NodeId src,
+                     NodeId dst, EdgeKind kind, std::uint64_t line = 0) {
+    return std::ranges::any_of(edges, [&](const lang::ts::SemaEdge &edge) {
+      return edge.src_local == src && edge.dst == dst && edge.kind == kind &&
+             (line == 0 || edge.location.line == line);
+    });
+  };
+
+  const NodeId prepare = global_index("src.pkg.models.PreparedRequest.prepare");
+  const NodeId is_prepared = global_index("src.pkg._types.is_prepared");
+  const NodeId runner_run = local_index(runner_syn, "src.pkg.runner.run");
+  const NodeId test_run = local_index(test_syn, "tests.test_app.test_run");
+
+  CHECK(has_edge(runner_sema.edges, kInvalidNodeId, models_node,
+                 EdgeKind::Imports, 1));
+  CHECK(has_edge(runner_sema.edges, kInvalidNodeId, models_node,
+                 EdgeKind::Imports, 2));
+  CHECK(has_edge(runner_sema.edges, kInvalidNodeId, types_node,
+                 EdgeKind::Imports, 3));
+  CHECK_FALSE(has_edge(runner_sema.edges, kInvalidNodeId, init_node,
+                       EdgeKind::Imports, 3));
+  CHECK(has_edge(runner_sema.edges, runner_run, prepare, EdgeKind::Calls));
+  CHECK(has_edge(runner_sema.edges, runner_run, is_prepared, EdgeKind::Calls));
+
+  CHECK(has_edge(test_sema.edges, kInvalidNodeId, models_node,
+                 EdgeKind::Imports, 1));
+  CHECK(has_edge(test_sema.edges, test_run, prepare, EdgeKind::Calls));
+}
+
+TEST_CASE("PythonTSExtractor: ambiguous source-root imports stay unresolved") {
+  auto repo =
+      std::filesystem::temp_directory_path() / "qdcg-ts-ambiguous-imports";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo / "src1" / "pkg");
+  std::filesystem::create_directories(repo / "src2" / "pkg");
+
+  auto first_file = repo / "src1" / "pkg" / "mod.py";
+  auto second_file = repo / "src2" / "pkg" / "mod.py";
+  auto app_file = repo / "app.py";
+
+  std::ofstream(first_file) << "def target():\n"
+                               "    pass\n";
+  std::ofstream(second_file) << "def target():\n"
+                                "    pass\n";
+  std::ofstream(app_file) << "from pkg.mod import target\n"
+                             "\n"
+                             "def run():\n"
+                             "    target()\n";
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto first_syn = ex.extract_syn(first_file);
+  auto second_syn = ex.extract_syn(second_file);
+  auto app_syn = ex.extract_syn(app_file);
+
+  Graph graph;
+  std::vector<NodeId> first_ids;
+  std::vector<NodeId> second_ids;
+  std::vector<NodeId> app_ids;
+
+  add_syn_to_graph(graph, repo, first_file, first_syn, first_ids);
+  add_syn_to_graph(graph, repo, second_file, second_syn, second_ids);
+  add_syn_to_graph(graph, repo, app_file, app_syn, app_ids);
+  graph.build_indexes();
+
+  auto sema = ex.extract_sema(graph, app_file, app_syn);
+  std::filesystem::remove_all(repo);
+
+  CHECK(std::none_of(
+      sema.edges.begin(), sema.edges.end(), [](const lang::ts::SemaEdge &edge) {
+        return edge.kind == EdgeKind::Imports || edge.kind == EdgeKind::Calls;
+      }));
+}

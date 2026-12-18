@@ -27,7 +27,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
 
 - Output is JSON: `{"format_version":1,"id":1,"status":true,"results":...}`. Errors use `{"status":false,"error":"..."}`; worker responses have no query-level `op`.
 - File arguments are repo-relative paths (`src/requests/models.py`).
-- Qualified names follow repo-relative directories with dots, including `src/` if present. Unambiguous suffix queries like `requests.api.request` also resolve, but prefer the full prefix when multiple roots could match.
+- Qualified names follow repo-relative directories with dots, including `src/` if present. Unambiguous suffix queries like `requests.api.request` also resolve, and semantic imports map unique source-root prefixes (`from requests.models import ...` → `src.requests.models`); ambiguous roots stay unresolved, so prefer full prefixes when duplicates exist.
   - `src/requests/sessions.py` + `Session.request` → `src.requests.sessions.Session.request`
   - `src/requests/__init__.py` + top-level `name` → `src.requests.name`
   - `tests/test_requests.py` + `test_name` → `tests.test_requests.test_name`
@@ -142,5 +142,5 @@ qdcg query symbol_context src.requests.sessions.Session -c 0
 - `find_dependents` traverses incoming `Calls`, `References`, `Inherits`, and `Imports`; edge `src` = dependent, `dst` = dependency.
 - Receiver-type inference covers local assignments, `with ... as`, return annotations, inherited methods, simple aliases, and unique subclass overrides; complex dynamic dispatch can still be missed.
 - `find_most_called` counts static call sites, ignores direct self-recursion, reports `call_count`/`caller_count`; `find_decorated` matches names without `@` and includes raw `args` in `decorators`.
-- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths (including `src/`), with unambiguous suffix fallback.
+- `find_imports`/`find_importers` include only resolved internal files; names follow repo-relative paths (including `src/`), with unambiguous suffix fallback. Re-export chains through `__init__.py` are not followed.
 - Queries reflect the last explicit `qdcg index`; run it again after editing source. If a symbol seems missing, try its full qualified name or inspect the file before assuming absence.

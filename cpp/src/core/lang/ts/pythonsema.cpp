@@ -233,13 +233,44 @@ struct SemanticResolver {
     return std::nullopt;
   }
 
+  std::optional<std::string> canonical_module(std::string_view name) const {
+    if (name.empty())
+      return std::nullopt;
+
+    const std::string exact(name);
+
+    if (module_files.contains(exact))
+      return exact;
+
+    const std::string suffix = "." + exact;
+    std::optional<std::string> match;
+
+    for (const auto &[module_name, file_id] : module_files) {
+      if (!module_name.ends_with(suffix))
+        continue;
+
+      if (match && *match != module_name)
+        return std::nullopt;
+
+      match = module_name;
+    }
+
+    return match;
+  }
+
   std::optional<NodeId> module_file(std::string_view name) const {
     auto it = module_files.find(std::string(name));
 
-    if (it == module_files.end())
-      return std::nullopt;
+    if (it != module_files.end())
+      return it->second;
 
-    return it->second;
+    if (auto canonical = canonical_module(name)) {
+      it = module_files.find(*canonical);
+      if (it != module_files.end())
+        return it->second;
+    }
+
+    return std::nullopt;
   }
 
   std::string scope_key(NodeId src_local) const {
@@ -302,57 +333,72 @@ struct SemanticResolver {
 
   void build_imports() {
     for (const RawImport &import : synres.imports) {
-      const auto resolved = resolve_relative_module(
+      const auto raw_resolved = resolve_relative_module(
           module, is_package, import.module, import.level);
 
-      if (!resolved)
+      if (!raw_resolved)
         continue;
+
+      std::string resolved = *raw_resolved;
+      if (auto canonical = canonical_module(resolved))
+        resolved = *canonical;
 
       ImportTable &table = imports_by_scope[scope_key(import.src_local)];
 
       if (import.is_from) {
         if (import.name == "*") {
-          table.star_modules.push_back(*resolved);
+          table.star_modules.push_back(resolved);
         } else {
           const std::string local =
               import.alias.empty() ? import.name : import.alias;
           const std::string target =
-              resolved->empty() ? import.name : qualify(*resolved, import.name);
+              resolved.empty() ? import.name : qualify(resolved, import.name);
 
           if (!local.empty())
             table.aliases.insert_or_assign(local, target);
         }
 
         const std::string submodule = !import.name.empty() && import.name != "*"
-                                          ? qualify(*resolved, import.name)
+                                          ? qualify(resolved, import.name)
                                           : std::string{};
         const bool has_submodule =
             !submodule.empty() && module_files.contains(submodule);
         const bool base_has_symbol =
-            !import.name.empty() && import.name != "*" && !resolved->empty() &&
-            !graph.find_exact(qualify(*resolved, import.name)).empty();
+            !import.name.empty() && import.name != "*" && !resolved.empty() &&
+            !graph.find_exact(qualify(resolved, import.name)).empty();
 
         if (has_submodule && !base_has_symbol) {
           imported_modules.push_back(
               {submodule, import.location, import.default_snippet});
-        } else if (!resolved->empty()) {
+        } else if (!resolved.empty()) {
           imported_modules.push_back(
-              {*resolved, import.location, import.default_snippet});
+              {resolved, import.location, import.default_snippet});
         }
       } else {
         const std::string local =
             import.alias.empty() ? std::string(first_component(import.module))
                                  : import.alias;
-        const std::string target =
-            import.alias.empty() ? std::string(first_component(import.module))
-                                 : import.module;
+
+        std::string canonical_full = import.module;
+        if (auto canonical = canonical_module(import.module))
+          canonical_full = *canonical;
+
+        std::string target;
+        if (import.alias.empty()) {
+          if (auto canonical = canonical_module(local))
+            target = *canonical;
+          else
+            target = local;
+        } else {
+          target = canonical_full;
+        }
 
         if (!local.empty())
           table.aliases.insert_or_assign(local, target);
 
-        if (!import.module.empty())
+        if (!canonical_full.empty())
           imported_modules.push_back(
-              {import.module, import.location, import.default_snippet});
+              {canonical_full, import.location, import.default_snippet});
       }
     }
   }
