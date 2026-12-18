@@ -118,6 +118,95 @@ class OutputFilterTest(unittest.TestCase):
         both = apply_filter(response, "{nodes,edges}")
         self.assertEqual(both["results"], results)
 
+    def test_nested_keyed_projections(self) -> None:
+        response = self.response(
+            {
+                "nodes": [
+                    {
+                        "file": "a.py",
+                        "line": 10,
+                        "end_line": 20,
+                        "qualified_name": "a.func",
+                        "depth": 0,
+                    }
+                ],
+                "edges": [
+                    {"src": 1, "dst": 0, "kind": "calls", "line": 42, "column": 8}
+                ],
+            }
+        )
+
+        filtered = apply_filter(
+            response,
+            "{nodes: nodes[].{file,line,qualified_name,depth}, "
+            "edges: edges[].{src,dst,kind,line}}",
+        )
+        self.assertEqual(
+            filtered["results"],
+            {
+                "nodes": [
+                    {
+                        "file": "a.py",
+                        "line": 10,
+                        "qualified_name": "a.func",
+                        "depth": 0,
+                    }
+                ],
+                "edges": [{"src": 1, "dst": 0, "kind": "calls", "line": 42}],
+            },
+        )
+
+        bracketed = apply_filter(
+            response,
+            "{nodes: [nodes[].{qualified_name}], edges: [edges[].{src,dst}]}",
+        )
+        self.assertEqual(
+            bracketed["results"],
+            {
+                "nodes": [{"qualified_name": "a.func"}],
+                "edges": [{"src": 1, "dst": 0}],
+            },
+        )
+
+    def test_nested_file_summary_projection(self) -> None:
+        response = self.response(
+            {
+                "file": "a.py",
+                "line_count": 50,
+                "imports": [{"file": "b.py", "import_lines": [1, 2]}],
+                "symbols": [
+                    {
+                        "name": "func",
+                        "qualified_name": "a.func",
+                        "line": 10,
+                        "end_line": 20,
+                    }
+                ],
+            }
+        )
+
+        filtered = apply_filter(
+            response,
+            "{file, "
+            "imports: [imports[].{file,import_lines}], "
+            "symbols: [symbols[].{name,qualified_name,line,end_line}]}",
+        )
+        self.assertEqual(
+            filtered["results"],
+            {
+                "file": "a.py",
+                "imports": [{"file": "b.py", "import_lines": [1, 2]}],
+                "symbols": [
+                    {
+                        "name": "func",
+                        "qualified_name": "a.func",
+                        "line": 10,
+                        "end_line": 20,
+                    }
+                ],
+            },
+        )
+
     def test_projection_omits_missing_fields(self) -> None:
         response = self.response(
             [{"qualified_name": "pkg.func", "call_sites": [{"line": 3}]}]

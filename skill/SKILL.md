@@ -32,15 +32,14 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
   - `src/requests/__init__.py` + top-level `name` → `src.requests.name`
   - `tests/test_requests.py` + `test_name` → `tests.test_requests.test_name`
 - `-c` / `--context`: snippet lines for `find_def`/`find_refs`/`symbol_context`/`find_enclosing_symbol` (`-1` off, `0` stored snippet, `>0` expand); depth for `call_graph`/`find_dependents` (`0` → 3); top N for `find_most_called` (`0` → 10).
-- `--filter EXPR` filters `results` in the Python CLI before printing; envelope and errors are preserved. Syntax: fields, `[]`, and projections `{a,b}`; e.g. `nodes[].{file,line,qualified_name}`, `edges[].{src,dst,kind,line}`, `{nodes,edges}`, `[].qualified_name`. Projection omits missing fields; missing path/invalid syntax exits nonzero.
+- `--filter EXPR` filters `results` client-side; envelope/errors preserved. Syntax: fields, `[]`, projections `{a,b}`, and keyed/nested entries `{nodes: nodes[].{file,line}, edges: edges[].{src,dst,kind,line}}` (optional `[selector]` grouping allowed in keyed values). Shorthand entries omit missing fields; keyed missing paths/invalid syntax exit nonzero.
 
 ## Output Filtering
 
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter 'nodes[].{qualified_name,depth}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter 'edges[].{src,dst,kind,line}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes,edges}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
+qdcg query file_summary pkg/mod.py --filter '{file,symbols: [symbols[].{name,qualified_name,line,end_line}]}'
 qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
 ```
 

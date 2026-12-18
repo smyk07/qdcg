@@ -62,20 +62,23 @@ See [Query reference](queries.md) for every operation.
 
 - dotted field access: `nodes`, `nodes[].qualified_name`, `edges[].line`
 - array traversal with `[]`: `[].qualified_name`
-- object projection: `nodes[].{file,line,name,qualified_name}`, `{nodes,edges}`
+- shorthand object projection: `nodes[].{file,line,name,qualified_name}`, `{nodes,edges}`
+- keyed nested projection: `{nodes: nodes[].{file,line,depth}, edges: edges[].{src,dst,kind,line}}`
+- optional bracketed grouping in keyed values: `{imports: [imports[].{file,import_lines}]}` (equivalent to `{imports: imports[].{file,import_lines}}`)
 - top-level array projection: `[].{file,line,qualified_name}`
 
 Examples:
 
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter 'nodes[].{qualified_name,depth}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter 'edges[].{src,dst,kind,line}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes,edges}'
+qdcg query find_dependents pkg.mod.func -c 2 \
+  --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
+qdcg query file_summary src/requests/sessions.py \
+  --filter '{file,name,imports: [imports[].{file,import_lines}], symbols: [symbols[].{name,qualified_name,line,end_line}]}'
 qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
 ```
 
-Projection omits fields that are absent from an object. Missing path components, invalid filter syntax, or applying `nodes` to a non-object payload print an error and exit nonzero. Filtering happens in the Python CLI; it is not sent to the worker and does not change query/index behavior. With no `--filter`, output is unchanged raw JSON.
+Shorthand projection entries omit fields absent from the object. Keyed entries evaluate their nested selector against the current object and error if a requested path is missing. Missing path components, invalid filter syntax, or applying `nodes` to a non-object payload print an error and exit nonzero. Filtering happens in the Python CLI; it is not sent to the worker and does not change query/index behavior. With no `--filter`, output is unchanged raw JSON.
 
 ## `qdcg --install-skill`
 

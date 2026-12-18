@@ -7,83 +7,136 @@ class FilterError(ValueError):
     """Raised when an output filter expression is invalid or cannot be applied."""
 
 
-def _skip_ws(expr: str, pos: int) -> int:
-    while pos < len(expr) and expr[pos].isspace():
-        pos += 1
-    return pos
+class _Parser:
+    def __init__(self, expr: str):
+        self.expr = expr
+        self.pos = 0
+        self.length = len(expr)
 
+    def skip_ws(self) -> None:
+        while self.pos < self.length and self.expr[self.pos].isspace():
+            self.pos += 1
 
-def _parse_identifier(expr: str, pos: int) -> tuple[str, int]:
-    if pos >= len(expr) or not (expr[pos].isalpha() or expr[pos] == "_"):
-        raise FilterError(f"expected field name at position {pos + 1}")
+    def parse_identifier(self) -> str:
+        self.skip_ws()
+        if self.pos >= self.length or not (
+            self.expr[self.pos].isalpha() or self.expr[self.pos] == "_"
+        ):
+            raise FilterError(f"expected field name at position {self.pos + 1}")
 
-    start = pos
-    pos += 1
-    while pos < len(expr) and (expr[pos].isalnum() or expr[pos] == "_"):
-        pos += 1
+        start = self.pos
+        self.pos += 1
+        while self.pos < self.length and (
+            self.expr[self.pos].isalnum() or self.expr[self.pos] == "_"
+        ):
+            self.pos += 1
 
-    return expr[start:pos], pos
+        return self.expr[start : self.pos]
+
+    def parse_steps(self, stop_chars: set[str]) -> list[tuple[str, Any]]:
+        steps: list[tuple[str, Any]] = []
+
+        while self.pos < self.length:
+            self.skip_ws()
+            if self.pos >= self.length or self.expr[self.pos] in stop_chars:
+                break
+
+            char = self.expr[self.pos]
+
+            if char == ".":
+                self.pos += 1
+                self.skip_ws()
+                if self.pos >= self.length or self.expr[self.pos] in stop_chars:
+                    raise FilterError("expected field name after '.'")
+                continue
+
+            if char == "[":
+                if self.expr.startswith("[]", self.pos):
+                    steps.append(("each", None))
+                    self.pos += 2
+                    continue
+
+                next_char = self.expr[self.pos + 1] if self.pos + 1 < self.length else ""
+                if next_char.isdigit() or next_char in "+-":
+                    raise FilterError(
+                        f"only empty '[]' array access is supported at position {self.pos + 1}"
+                    )
+
+                self.pos += 1
+                inner = self.parse_steps({"]"})
+                self.skip_ws()
+                if self.pos >= self.length or self.expr[self.pos] != "]":
+                    raise FilterError("unclosed '[' in filter expression")
+                self.pos += 1
+                if not inner:
+                    raise FilterError("empty bracket expression in filter")
+                steps.extend(inner)
+                continue
+
+            if char == "{":
+                steps.append(self.parse_projection())
+                continue
+
+            name = self.parse_identifier()
+            steps.append(("field", name))
+
+        return steps
+
+    def parse_projection(self) -> tuple[str, Any]:
+        self.pos += 1  # consume '{'
+        entries: list[tuple[str, str, list[tuple[str, Any]] | None]] = []
+
+        while True:
+            self.skip_ws()
+            if self.pos >= self.length:
+                raise FilterError("unclosed '{' in filter projection")
+            if self.expr[self.pos] == "}":
+                self.pos += 1
+                break
+
+            name = self.parse_identifier()
+            self.skip_ws()
+
+            if self.pos < self.length and self.expr[self.pos] == ":":
+                self.pos += 1
+                self.skip_ws()
+                if self.pos >= self.length or self.expr[self.pos] == "}":
+                    raise FilterError(f"expected expression after '{name}:'")
+                sub_steps = self.parse_steps({",", "}"})
+                if not sub_steps:
+                    raise FilterError(f"expected expression after '{name}:'")
+                entries.append(("keyed", name, sub_steps))
+            else:
+                entries.append(("shorthand", name, None))
+
+            self.skip_ws()
+            if self.pos >= self.length:
+                raise FilterError("unclosed '{' in filter projection")
+            if self.expr[self.pos] == ",":
+                self.pos += 1
+                continue
+            if self.expr[self.pos] == "}":
+                self.pos += 1
+                break
+
+            raise FilterError(
+                f"expected ',' or '}}' in projection at position {self.pos + 1}"
+            )
+
+        if not entries:
+            raise FilterError("empty filter projection")
+
+        return ("project", tuple(entries))
 
 
 def parse_filter(expr: str) -> list[tuple[str, Any]]:
-    steps: list[tuple[str, Any]] = []
-    pos = 0
-    n = len(expr)
-
-    while pos < n:
-        pos = _skip_ws(expr, pos)
-        if pos >= n:
-            break
-
-        char = expr[pos]
-
-        if char == ".":
-            pos = _skip_ws(expr, pos + 1)
-            if pos >= n:
-                raise FilterError("expected field name after '.'")
-            continue
-        elif char == "[":
-            if not expr.startswith("[]", pos):
-                raise FilterError(
-                    f"only empty '[]' array access is supported at position {pos + 1}"
-                )
-            steps.append(("each", None))
-            pos += 2
-        elif char == "{":
-            pos += 1
-            fields: list[str] = []
-
-            while True:
-                pos = _skip_ws(expr, pos)
-                if pos < n and expr[pos] == "}":
-                    pos += 1
-                    break
-
-                name, pos = _parse_identifier(expr, pos)
-                fields.append(name)
-                pos = _skip_ws(expr, pos)
-
-                if pos < n and expr[pos] == ",":
-                    pos += 1
-                    continue
-                if pos < n and expr[pos] == "}":
-                    pos += 1
-                    break
-
-                raise FilterError(
-                    f"expected ',' or '}}' in projection at position {pos + 1}"
-                )
-
-            if not fields:
-                raise FilterError("empty filter projection")
-            steps.append(("project", tuple(fields)))
-        else:
-            name, pos = _parse_identifier(expr, pos)
-            steps.append(("field", name))
-
+    parser = _Parser(expr)
+    steps = parser.parse_steps(set())
+    parser.skip_ws()
+    if parser.pos != parser.length:
+        raise FilterError(f"unexpected character at position {parser.pos + 1}")
     if not steps:
         raise FilterError("empty filter expression")
-
     return steps
 
 
@@ -128,7 +181,14 @@ def _evaluate(
                 raise FilterError(
                     f"filter projection expects an object at {_format_path(path)}"
                 )
-            value = {field: value[field] for field in data if field in value}
+            projected: dict[str, Any] = {}
+            for entry_kind, name, sub_steps in data:
+                if entry_kind == "shorthand":
+                    if name in value:
+                        projected[name] = value[name]
+                else:
+                    projected[name] = _evaluate(value, sub_steps, 0, path)
+            value = projected
             pos += 1
 
     return value
