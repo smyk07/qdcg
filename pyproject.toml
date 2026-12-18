@@ -62,6 +62,7 @@ repair-wheel-command = "python -m delvewheel repair --analyze-existing-exes -w {
 
 [tool.scikit-build]
 wheel.packages = ["src/qdcg"]
+sdist.include = ["skill/**"]
 wheel.exclude = ["/include/", "/lib/", "/lib64/"]
 wheel.py-api = "py3"
 cmake.args = [

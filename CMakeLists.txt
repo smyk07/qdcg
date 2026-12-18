@@ -268,3 +268,8 @@ install(TARGETS qdcg-query qdcg-worker
     DESTINATION qdcg/bin
     COMPONENT qdcg-binaries
 )
+
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/skill/
+    DESTINATION qdcg/skill
+    COMPONENT qdcg-skill
+)
