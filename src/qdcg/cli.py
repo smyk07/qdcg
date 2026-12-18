@@ -160,8 +160,7 @@ def run_worker_op(args: argparse.Namespace) -> int:
             print(f"qdcg: invalid filter: {exc}", file=sys.stderr)
             return 1
 
-    # simple json dump for now
-    print(json.dumps(response, indent=2))
+    print(json.dumps(response, separators=(",", ":")))
 
     return 0 if response.get("status") else 1
 

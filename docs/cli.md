@@ -114,4 +114,4 @@ These options are available on `index`, `query`, `ping`, `status`, and `shutdown
 
 ## Output
 
-`qdcg` currently prints pretty-printed JSON. Successful responses have `"status": true`; errors have `"status": false` and an `"error"` message. The process exits with a nonzero status on failure.
+`qdcg` prints compact single-line JSON. Successful responses have `"status": true`; errors have `"status": false` and an `"error"` message. The process exits with a nonzero status on failure.

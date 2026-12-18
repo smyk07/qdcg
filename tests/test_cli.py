@@ -254,6 +254,7 @@ class OutputFilterTest(unittest.TestCase):
                 ]
             )
         self.assertEqual(result, 0)
+        self.assertEqual(len(output.getvalue().splitlines()), 1)
         self.assertEqual(
             json.loads(output.getvalue())["results"], ["pkg.func"]
         )
