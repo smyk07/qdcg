@@ -1,5 +1,6 @@
 #include "core/errors.hpp"
 #include "core/graph.hpp"
+#include "core/indexer.hpp"
 #include "core/lang/ts/pythontsextractor.hpp"
 
 #include <doctest/doctest.h>
@@ -1341,4 +1342,231 @@ TEST_CASE("PythonTSExtractor: ambiguous source-root imports stay unresolved") {
       sema.edges.begin(), sema.edges.end(), [](const lang::ts::SemaEdge &edge) {
         return edge.kind == EdgeKind::Imports || edge.kind == EdgeKind::Calls;
       }));
+}
+
+TEST_CASE(
+    "PythonTSExtractor: inference through wrappers, fields and parameters") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-py-inference";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto file = repo / "test.py";
+  {
+    std::ofstream f(file);
+    f << "class Linter:\n"
+         "    def verify_and_fix(self, text):\n"
+         "        return text\n"
+         "\n"
+         "def verify_text(text, linter):\n"
+         "    return linter.verify_and_fix(text)\n"
+         "\n"
+         "def lint_file(path, linter):\n"
+         "    def read_and_verify_file():\n"
+         "        return verify_text(path, linter=linter)\n"
+         "    return read_and_verify_file()\n"
+         "\n"
+         "def run(linter):\n"
+         "    return lint_file('a.py', linter)\n"
+         "\n"
+         "def test_caller():\n"
+         "    return run(Linter())\n"
+         "\n"
+         "class AnnotatedService:\n"
+         "    def run(self, linter: Linter):\n"
+         "        return linter.verify_and_fix('x')\n"
+         "\n"
+         "class HTTPTransport:\n"
+         "    def handle_request(self, request):\n"
+         "        return request\n"
+         "\n"
+         "class Client:\n"
+         "    def __init__(self):\n"
+         "        self.transport = HTTPTransport()\n"
+         "    def send(self, request):\n"
+         "        return self.transport.handle_request(request)\n"
+         "\n"
+         "class AnnotatedClient:\n"
+         "    transport: HTTPTransport\n"
+         "    def send(self, request):\n"
+         "        return self.transport.handle_request(request)\n"
+         "\n"
+         "class State:\n"
+         "    def push(self):\n"
+         "        return 1\n"
+         "\n"
+         "class CodePath:\n"
+         "    def __init__(self):\n"
+         "        self.internal = State()\n"
+         "    def get_state(self):\n"
+         "        return self.internal\n"
+         "\n"
+         "def process(code_path: CodePath):\n"
+         "    state = code_path.get_state()\n"
+         "    state.push()\n"
+         "\n"
+         "def helper(client):\n"
+         "    return client.send('x')\n"
+         "\n"
+         "class ChildClient(Client):\n"
+         "    def run(self):\n"
+         "        return helper(self)\n"
+         "\n"
+         "class Base:\n"
+         "    def handle(self):\n"
+         "        return 1\n"
+         "\n"
+         "class Child(Base):\n"
+         "    def run(self):\n"
+         "        return helper_super(super())\n"
+         "\n"
+         "def helper_super(base):\n"
+         "    return base.handle()\n"
+         "\n"
+         "class A:\n"
+         "    def render(self):\n"
+         "        return 1\n"
+         "\n"
+         "class B:\n"
+         "    def render(self):\n"
+         "        return 2\n"
+         "\n"
+         "def ambiguous(target):\n"
+         "    return target.render()\n"
+         "\n"
+         "def test_ambiguous():\n"
+         "    ambiguous(A())\n"
+         "    ambiguous(B())\n";
+  }
+
+  lang::ts::PythonTSExtractor ex(repo);
+  auto syn = ex.extract_syn(file);
+
+  Graph graph;
+  std::vector<NodeId> local_to_global;
+  add_syn_to_graph(graph, repo, file, syn, local_to_global);
+  graph.build_indexes();
+
+  auto sema = ex.extract_sema(graph, file, syn);
+  std::filesystem::remove_all(repo);
+
+  auto local_index = [&](std::string_view qualified_name) -> NodeId {
+    for (NodeId i = 0; i < syn.nodes.size(); ++i) {
+      if (syn.nodes[i].qualified_name == qualified_name)
+        return i;
+    }
+    return kInvalidNodeId;
+  };
+
+  auto global_index = [&](std::string_view qualified_name) -> NodeId {
+    auto ids = graph.find_exact(qualified_name);
+    REQUIRE(ids.size() == 1);
+    return ids.front();
+  };
+
+  auto has_call = [&](std::string_view source, std::string_view target) {
+    const NodeId src = local_index(source);
+    const NodeId dst = global_index(target);
+
+    return std::ranges::any_of(sema.edges, [&](const lang::ts::SemaEdge &edge) {
+      return edge.src_local == src && edge.dst == dst &&
+             edge.kind == EdgeKind::Calls;
+    });
+  };
+
+  CHECK(has_call("test.test_caller", "test.run"));
+  CHECK(has_call("test.run", "test.lint_file"));
+  CHECK(has_call("test.lint_file", "test.lint_file.read_and_verify_file"));
+  CHECK(has_call("test.lint_file.read_and_verify_file", "test.verify_text"));
+  CHECK(has_call("test.verify_text", "test.Linter.verify_and_fix"));
+  CHECK(has_call("test.AnnotatedService.run", "test.Linter.verify_and_fix"));
+
+  CHECK(has_call("test.Client.send", "test.HTTPTransport.handle_request"));
+  CHECK(has_call("test.AnnotatedClient.send",
+                 "test.HTTPTransport.handle_request"));
+  CHECK(has_call("test.process", "test.State.push"));
+  CHECK(has_call("test.helper", "test.Client.send"));
+  CHECK(has_call("test.ChildClient.run", "test.helper"));
+  CHECK(has_call("test.Child.run", "test.helper_super"));
+  CHECK(has_call("test.helper_super", "test.Base.handle"));
+
+  const NodeId ambiguous = local_index("test.ambiguous");
+  CHECK_FALSE(has_call("test.ambiguous", "test.A.render"));
+  CHECK_FALSE(has_call("test.ambiguous", "test.B.render"));
+  CHECK(ambiguous != kInvalidNodeId);
+}
+
+TEST_CASE("PythonTSExtractor: cross-file field and return inference") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-py-cross";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto write = [&](std::string_view name, std::string_view content) {
+    std::ofstream(repo / name) << content;
+  };
+
+  write("linter.py", R"(class Linter:
+    def verify_and_fix(self, text):
+        return text
+)");
+  write("factory.py", R"(from linter import Linter
+
+def make_linter():
+    return Linter()
+)");
+  write("app.py", R"(from factory import make_linter
+
+def run():
+    linter = make_linter()
+    return linter.verify_and_fix("x")
+)");
+  write("state.py", R"(class State:
+    def push(self):
+        return 1
+)");
+  write("path.py", R"(from state import State
+
+class CodePath:
+    def __init__(self):
+        self.internal = State()
+
+    def get_state(self):
+        return self.internal
+)");
+  write("use.py", R"(from path import CodePath
+
+def process(cp: CodePath):
+    state = cp.get_state()
+    state.push()
+
+def run():
+    return process(CodePath())
+)");
+
+  IndexOptions opts{repo, repo / ".qdcg", ""};
+  auto update = build_full(opts);
+  std::filesystem::remove_all(repo);
+
+  REQUIRE(update.result.warnings.empty());
+  Graph &graph = update.graph;
+
+  auto has_edge = [&](std::string_view source, std::string_view target,
+                      EdgeKind kind) {
+    auto src_ids = graph.find_exact(source);
+    auto dst_ids = graph.find_exact(target);
+
+    REQUIRE(src_ids.size() == 1);
+    REQUIRE(dst_ids.size() == 1);
+
+    return std::ranges::any_of(graph.edges, [&](const Edge &edge) {
+      return edge.src == src_ids.front() && edge.dst == dst_ids.front() &&
+             edge.kind == kind;
+    });
+  };
+
+  CHECK(has_edge("factory.make_linter", "linter.Linter", EdgeKind::Calls));
+  CHECK(has_edge("app.run", "factory.make_linter", EdgeKind::Calls));
+  CHECK(has_edge("app.run", "linter.Linter.verify_and_fix", EdgeKind::Calls));
+  CHECK(has_edge("use.process", "path.CodePath.get_state", EdgeKind::Calls));
+  CHECK(has_edge("use.process", "state.State.push", EdgeKind::Calls));
+  CHECK(has_edge("use.run", "use.process", EdgeKind::Calls));
 }

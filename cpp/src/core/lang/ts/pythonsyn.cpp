@@ -404,34 +404,47 @@ void append_binding_nodes(TSNode target, TSNode span, NodeKind kind,
   }
 }
 
-void append_parameter_node(TSNode param, std::string_view source,
-                           std::string_view prefix, std::vector<Node> &out,
-                           std::unordered_set<std::uint32_t> *binding_names) {
+std::string trimmed_text(TSNode node, std::string_view source);
+
+std::string parameter_annotation(TSNode param, std::string_view source) {
+  const std::string_view type = ts_node_type(param);
+
+  if (type != "typed_parameter" && type != "typed_default_parameter")
+    return {};
+
+  const TSNode annotation = child_by_field(param, "type");
+
+  if (ts_node_is_null(annotation))
+    return {};
+
+  return trimmed_text(annotation, source);
+}
+
+void append_parameter_node(
+    TSNode param, std::string_view source, std::string_view prefix,
+    NodeId function_local, std::uint32_t parameter_index,
+    std::vector<Node> &out, std::unordered_set<std::uint32_t> *binding_names,
+    std::vector<RawParameterBinding> &parameter_bindings) {
   auto prefix_for = [&](TSNode, std::string_view) {
     return std::optional<std::string>(prefix);
   };
 
+  const std::string annotation = parameter_annotation(param, source);
+  const std::size_t before = out.size();
   std::string_view t = ts_node_type(param);
 
   if (t == "identifier" || t == "list_splat_pattern" ||
       t == "dictionary_splat_pattern" || t == "tuple_pattern") {
     append_binding_nodes(param, param, NodeKind::Parameter, source, out,
                          prefix_for, binding_names);
-    return;
-  }
-
-  if (t == "default_parameter" || t == "typed_default_parameter") {
+  } else if (t == "default_parameter" || t == "typed_default_parameter") {
     TSNode name = child_by_field(param, "name");
 
     if (!ts_node_is_null(name)) {
       append_binding_nodes(name, param, NodeKind::Parameter, source, out,
                            prefix_for, binding_names);
     }
-
-    return;
-  }
-
-  if (t == "typed_parameter") {
+  } else if (t == "typed_parameter") {
     const std::uint32_t count = ts_node_child_count(param);
 
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -450,11 +463,24 @@ void append_parameter_node(TSNode param, std::string_view source,
       }
     }
   }
+
+  for (std::size_t i = before; i < out.size(); ++i) {
+    parameter_bindings.push_back({
+        .function_local = function_local,
+        .parameter_qname = out[i].qualified_name,
+        .index = parameter_index,
+        .property = {},
+        .name = out[i].name,
+        .type_target = annotation,
+    });
+  }
 }
 
 void append_function_parameters(
-    TSNode fn, std::string_view source, std::string_view module,
-    std::vector<Node> &out, std::unordered_set<std::uint32_t> *binding_names) {
+    TSNode fn, NodeId function_local, std::string_view source,
+    std::string_view module, std::vector<Node> &out,
+    std::unordered_set<std::uint32_t> *binding_names,
+    std::vector<RawParameterBinding> &parameter_bindings) {
   TSNode params = child_by_field(fn, "parameters");
 
   if (ts_node_is_null(params))
@@ -462,12 +488,24 @@ void append_function_parameters(
 
   const std::string prefix = scope_prefix(params, source, module);
   const std::uint32_t count = ts_node_child_count(params);
+  std::uint32_t parameter_index = 0;
 
   for (std::uint32_t i = 0; i < count; ++i) {
     TSNode child = ts_node_child(params, i);
 
-    if (ts_node_is_named(child))
-      append_parameter_node(child, source, prefix, out, binding_names);
+    if (!ts_node_is_named(child))
+      continue;
+
+    const std::string_view type = ts_node_type(child);
+
+    if (type == "keyword_separator" || type == "positional_separator" ||
+        type == "comment")
+      continue;
+
+    append_parameter_node(child, source, prefix, function_local,
+                          parameter_index, out, binding_names,
+                          parameter_bindings);
+    ++parameter_index;
   }
 }
 
@@ -594,19 +632,19 @@ expression_target(TSNode expression, std::string_view source, bool &is_call) {
   return std::nullopt;
 }
 
-void append_binding_fact(
+bool append_binding_fact(
     TSNode statement, TSNode target_node, TSNode value_node,
     std::string_view source,
     const std::unordered_map<std::uint32_t, NodeId> &local_defs,
     NodeId node_local, SynResult &res) {
   auto name = simple_binding_name(target_node, source);
   if (!name)
-    return;
+    return false;
 
   bool is_call = false;
   auto target = expression_target(value_node, source, is_call);
-  if (!target)
-    return;
+  if (!target || target->empty())
+    return false;
 
   const EdgeLocation location = edge_location(value_node);
   res.bindings.push_back({
@@ -619,6 +657,71 @@ void append_binding_fact(
       .default_snippet =
           get_default_snippet(source, location.line, location.line),
   });
+  return true;
+}
+
+std::vector<RawCallArgument> python_call_arguments(TSNode call,
+                                                   std::string_view source) {
+  std::vector<RawCallArgument> out;
+  const TSNode arguments = child_by_field(call, "arguments");
+
+  if (ts_node_is_null(arguments))
+    return out;
+
+  const std::uint32_t count = ts_node_child_count(arguments);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode child = ts_node_child(arguments, i);
+
+    if (!ts_node_is_named(child) ||
+        ts_node_type(child) == std::string_view("comment"))
+      continue;
+
+    const std::string_view type = ts_node_type(child);
+
+    if (type == "keyword_argument") {
+      const TSNode name = child_by_field(child, "name");
+      const TSNode value = child_by_field(child, "value");
+      bool is_call = false;
+      auto target = expression_target(value, source, is_call);
+
+      if (ts_node_is_null(name) || !target || target->empty())
+        continue;
+
+      out.push_back({
+          .target = std::move(*target),
+          .is_call = is_call,
+          .is_new = false,
+          .properties = {},
+          .keyword = trimmed_text(name, source),
+      });
+      continue;
+    }
+
+    if (type == "list_splat_pattern" || type == "dictionary_splat_pattern" ||
+        type == "generator_expression") {
+      out.push_back({});
+      continue;
+    }
+
+    bool is_call = false;
+    auto target = expression_target(child, source, is_call);
+
+    if (!target || target->empty()) {
+      out.push_back({});
+      continue;
+    }
+
+    out.push_back({
+        .target = std::move(*target),
+        .is_call = is_call,
+        .is_new = false,
+        .properties = {},
+        .keyword = {},
+    });
+  }
+
+  return out;
 }
 
 void append_call_ref(
@@ -648,6 +751,7 @@ void append_call_ref(
       .location = location,
       .default_snippet =
           get_default_snippet(source, location.line, location.line),
+      .call_arguments = python_call_arguments(call, source),
   });
 }
 
@@ -1090,10 +1194,12 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
           res.return_types.push_back({
               .node_local = local,
               .target = std::move(target),
+              .is_annotation = true,
           });
       }
 
-      append_function_parameters(n, source, module, res.nodes, &binding_names);
+      append_function_parameters(n, local, source, module, res.nodes,
+                                 &binding_names, res.parameter_bindings);
     }
 
     else if (t == "assignment" || t == "augmented_assignment") {
@@ -1110,9 +1216,59 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
 
       if (t == "assignment") {
         TSNode right = child_by_field(n, "right");
+        const TSNode annotation = child_by_field(n, "type");
+        bool has_target = false;
 
         if (!ts_node_is_null(right))
-          append_binding_fact(n, left, right, source, local_defs, created, res);
+          has_target = append_binding_fact(n, left, right, source, local_defs,
+                                           created, res);
+
+        if (!ts_node_is_null(left) &&
+            ts_node_type(left) == std::string_view("attribute")) {
+          const TSNode object = child_by_field(left, "object");
+          const TSNode attribute = child_by_field(left, "attribute");
+
+          if (!ts_node_is_null(object) && !ts_node_is_null(attribute)) {
+            bool is_call = false;
+            std::optional<std::string> target;
+
+            if (!ts_node_is_null(right))
+              target = expression_target(right, source, is_call);
+
+            if ((!target || target->empty()) && !ts_node_is_null(annotation)) {
+              target = trimmed_text(annotation, source);
+              is_call = false;
+            }
+
+            if (target && !target->empty()) {
+              res.property_assignments.push_back({
+                  .scope_local = nearest_local_definition(n, local_defs),
+                  .receiver = trimmed_text(object, source),
+                  .property = trimmed_text(attribute, source),
+                  .target = std::move(*target),
+                  .is_call = is_call,
+                  .is_new = false,
+              });
+            }
+          }
+        } else if (!has_target && !ts_node_is_null(annotation)) {
+          auto name = simple_binding_name(left, source);
+
+          if (name) {
+            const EdgeLocation location = edge_location(annotation);
+            res.bindings.push_back({
+                .scope_local = nearest_local_definition(n, local_defs),
+                .node_local = created,
+                .name = std::move(*name),
+                .target = trimmed_text(annotation, source),
+                .is_call = false,
+                .is_new = false,
+                .location = location,
+                .default_snippet =
+                    get_default_snippet(source, location.line, location.line),
+            });
+          }
+        }
       }
     }
 
@@ -1176,6 +1332,39 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
 
       append_binding_nodes(name, n, NodeKind::Variable, source, res.nodes,
                            prefix_for, &binding_names);
+    }
+
+    else if (t == "return_statement") {
+      TSNode expression{};
+      const std::uint32_t count = ts_node_child_count(n);
+
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const TSNode child = ts_node_child(n, i);
+
+        if (ts_node_is_named(child) &&
+            ts_node_type(child) != std::string_view("comment")) {
+          expression = child;
+          break;
+        }
+      }
+
+      if (!ts_node_is_null(expression)) {
+        bool is_call = false;
+
+        if (auto target = expression_target(expression, source, is_call)) {
+          const NodeId source_local = nearest_local_definition(n, local_defs);
+
+          if (source_local != kInvalidNodeId) {
+            res.return_types.push_back({
+                .node_local = source_local,
+                .target = std::move(*target),
+                .is_call = is_call,
+                .is_new = false,
+                .is_annotation = false,
+            });
+          }
+        }
+      }
     }
 
     else if (t == "call") {

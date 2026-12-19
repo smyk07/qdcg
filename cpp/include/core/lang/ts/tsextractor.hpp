@@ -28,6 +28,7 @@ struct RawCallArgument {
   bool is_call = false;
   bool is_new = false;
   std::vector<RawCallArgumentProperty> properties{};
+  std::string keyword = {};
 };
 
 struct RawRef {
@@ -68,6 +69,7 @@ struct RawReturnType {
   std::string target;
   bool is_call = false;
   bool is_new = false;
+  bool is_annotation = false;
 };
 
 struct RawPropertyAssignment {
@@ -83,7 +85,9 @@ struct RawParameterBinding {
   NodeId function_local = kInvalidNodeId;
   std::string parameter_qname;
   std::uint32_t index = 0;
-  std::string property;
+  std::string property = {};
+  std::string name = {};
+  std::string type_target = {};
 };
 
 struct SynResult {
