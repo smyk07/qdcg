@@ -174,7 +174,8 @@ std::optional<std::string> expression_target(TSNode expression,
     return target;
   }
 
-  if (type == "identifier" || type == "member_expression") {
+  if (type == "identifier" || type == "member_expression" || type == "this" ||
+      type == "super") {
     auto target = member_expression_text(expression, source);
 
     if (!target || target->empty())
@@ -539,6 +540,96 @@ std::vector<RawCallArgument> collect_call_arguments(TSNode call_or_new,
   }
 
   return out;
+}
+
+struct DefinePropertyFact {
+  std::string receiver;
+  std::string property;
+  std::string target;
+  bool is_call = false;
+  bool is_new = false;
+};
+
+std::optional<DefinePropertyFact>
+parse_define_property(TSNode call, std::string_view source) {
+  const TSNode function = child_by_field(call, "function");
+
+  if (ts_node_is_null(function))
+    return std::nullopt;
+
+  auto function_target = member_expression_text(function, source);
+
+  if (!function_target || *function_target != "Object.defineProperty")
+    return std::nullopt;
+
+  const TSNode arguments = child_by_field(call, "arguments");
+
+  if (ts_node_is_null(arguments))
+    return std::nullopt;
+
+  std::vector<TSNode> values;
+
+  const std::uint32_t count = ts_node_child_count(arguments);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode child = ts_node_child(arguments, i);
+
+    if (ts_node_is_named(child) &&
+        ts_node_type(child) != std::string_view("comment"))
+      values.push_back(child);
+  }
+
+  if (values.size() < 3)
+    return std::nullopt;
+
+  bool receiver_call = false;
+  bool receiver_new = false;
+  auto receiver =
+      expression_target(values[0], source, receiver_call, &receiver_new);
+
+  if (!receiver || receiver->empty())
+    return std::nullopt;
+
+  const std::string property = string_literal_value(values[1], source);
+
+  if (property.empty() || ts_node_type(values[2]) != std::string_view("object"))
+    return std::nullopt;
+
+  TSNode descriptor = values[2];
+  const std::uint32_t descriptor_count = ts_node_child_count(descriptor);
+
+  for (std::uint32_t i = 0; i < descriptor_count; ++i) {
+    const TSNode member = ts_node_child(descriptor, i);
+
+    if (!ts_node_is_named(member) ||
+        ts_node_type(member) != std::string_view("pair"))
+      continue;
+
+    const TSNode key = child_by_field(member, "key");
+    const TSNode value = child_by_field(member, "value");
+
+    if (ts_node_is_null(key) || ts_node_is_null(value) ||
+        std::string_view(ts_node_type(key)) != "property_identifier" ||
+        trimmed_text(key, source) != "value")
+      continue;
+
+    bool is_call = false;
+    bool is_new = false;
+    auto target = expression_target(value, source, is_call, &is_new);
+
+    if (!target || target->empty())
+      return std::nullopt;
+
+    return DefinePropertyFact{
+        .receiver = std::move(*receiver),
+        .property = property,
+        .target = std::move(*target),
+        .is_call = is_call,
+        .is_new = is_new,
+    };
+  }
+
+  return std::nullopt;
 }
 
 void append_raw_import(SynResult &res, std::string module, std::string name,
@@ -1279,6 +1370,38 @@ void append_reference_refs(
   });
 }
 
+NodeId assignment_binding_scope(TSNode assignment, std::string_view name,
+                                const LocalDefinitions &local_defs,
+                                const SynResult &res) {
+  NodeId nearest = kInvalidNodeId;
+  TSNode parent = ts_node_parent(assignment);
+
+  while (!ts_node_is_null(parent)) {
+    if (auto it = local_defs.find(ts_node_start_byte(parent));
+        it != local_defs.end()) {
+      if (nearest == kInvalidNodeId)
+        nearest = it->second;
+
+      if (it->second < res.nodes.size()) {
+        const Node &scope = res.nodes[it->second];
+        const std::string candidate = qualify(scope.qualified_name, name);
+
+        for (const Node &node : res.nodes) {
+          if (node.qualified_name == candidate &&
+              (node.kind == NodeKind::Variable ||
+               node.kind == NodeKind::Parameter ||
+               node.kind == NodeKind::Function || node.kind == NodeKind::Class))
+            return it->second;
+        }
+      }
+    }
+
+    parent = ts_node_parent(parent);
+  }
+
+  return nearest;
+}
+
 NodeId find_local_node_by_qname(const std::vector<Node> &nodes,
                                 std::string_view qualified_name) {
   for (NodeId i = 0; i < nodes.size(); ++i) {
@@ -1841,6 +1964,21 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
           };
           assigned.insert_or_assign(ts_node_start_byte(unwrapped_right),
                                     std::move(pending));
+        } else if (method_owner.kind == MethodAssignmentOwner::Kind::Object) {
+          bool is_call = false;
+          bool is_new = false;
+
+          if (auto target =
+                  expression_target(right, source, is_call, &is_new)) {
+            res.property_assignments.push_back({
+                .scope_local = nearest_local_definition(n, local_defs),
+                .receiver = method_owner.owner,
+                .property = method_owner.method,
+                .target = std::move(*target),
+                .is_call = is_call,
+                .is_new = is_new,
+            });
+          }
         }
 
         return true;
@@ -1852,7 +1990,10 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
 
         if (ts_node_is_null(object) || ts_node_is_null(property) ||
             ts_node_type(object) != std::string_view("this") ||
-            ts_node_type(property) != std::string_view("property_identifier"))
+            (ts_node_type(property) !=
+                 std::string_view("property_identifier") &&
+             ts_node_type(property) !=
+                 std::string_view("private_property_identifier")))
           return true;
 
         const NodeId local = nearest_local_definition(n, local_defs);
@@ -1909,11 +2050,12 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
         bool is_new = false;
 
         if (auto target = expression_target(right, source, is_call, &is_new)) {
+          const std::string name = trimmed_text(left, source);
           const EdgeLocation location = edge_location(right);
           res.bindings.push_back({
-              .scope_local = nearest_local_definition(n, local_defs),
+              .scope_local = assignment_binding_scope(n, name, local_defs, res),
               .node_local = kInvalidNodeId,
-              .name = trimmed_text(left, source),
+              .name = name,
               .target = std::move(*target),
               .is_call = is_call,
               .is_new = is_new,
@@ -1930,6 +2072,19 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
     }
 
     else if (type == "call_expression" || type == "new_expression") {
+      if (type == "call_expression") {
+        if (auto property = parse_define_property(n, source)) {
+          res.property_assignments.push_back({
+              .scope_local = nearest_local_definition(n, local_defs),
+              .receiver = std::move(property->receiver),
+              .property = std::move(property->property),
+              .target = std::move(property->target),
+              .is_call = property->is_call,
+              .is_new = property->is_new,
+          });
+        }
+      }
+
       bool handled_require = false;
 
       if (type == "call_expression") {

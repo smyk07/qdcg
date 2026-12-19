@@ -1058,6 +1058,133 @@ TEST_CASE("JavaScript CommonJS: requires, exports, prototype/object methods "
       has_edge(graph, "lib.ambig.useTargets", "lib.ambig.B", EdgeKind::Calls));
 }
 
+TEST_CASE("JavaScript inference: static return and field type propagation") {
+  TempRepo repo("static-field-flow");
+  repo.write("lib/state.js", R"(class CodePathState {
+  pushLoopContext(type, label) {
+    return type;
+  }
+
+  popLoopContext() {
+    return 1;
+  }
+}
+module.exports = CodePathState;
+)");
+  repo.write("lib/code-path.js", R"(const CodePathState = require('./state');
+class CodePath {
+  constructor() {
+    Object.defineProperty(this, "internal", {
+      value: new CodePathState(),
+    });
+  }
+
+  static getState(codePath) {
+    return codePath.internal;
+  }
+}
+module.exports = CodePath;
+)");
+  repo.write("lib/analyzer.js", R"(const CodePath = require('./code-path');
+
+class CodePathAnalyzer {
+  constructor() {
+    this.codePath = null;
+  }
+
+  enterNode(node) {
+    processCodePathToEnter(this, node);
+    const state = stateFromHelper(this);
+    state.pushLoopContext(node.type, node.label);
+  }
+
+  leaveNode(node) {
+    processCodePathToExit(this, node);
+  }
+}
+
+function stateFromHelper(analyzer) {
+  return CodePath.getState(analyzer.codePath);
+}
+
+function processCodePathToEnter(analyzer, node) {
+  let codePath = analyzer.codePath;
+  let state = codePath && CodePath.getState(codePath);
+
+  function startCodePath() {
+    codePath = analyzer.codePath = new CodePath();
+    state = CodePath.getState(codePath);
+  }
+
+  if (node.start) {
+    startCodePath();
+  }
+
+  state.pushLoopContext(node.type, node.label);
+}
+
+function processCodePathToExit(analyzer, node) {
+  const codePath = analyzer.codePath;
+  const state = CodePath.getState(codePath);
+  state.popLoopContext();
+}
+
+function loopA() {
+  return loopB();
+}
+
+function loopB() {
+  return loopA();
+}
+
+module.exports = { CodePathAnalyzer };
+)");
+  repo.write("lib/private-field.js", R"(class Loader {
+  load() {
+    return 1;
+  }
+}
+
+class Service {
+  #loader;
+
+  constructor() {
+    this.#loader = new Loader();
+  }
+
+  use() {
+    return this.#loader.load();
+  }
+
+  reload() {
+    const current = this.#loader;
+    return current.load();
+  }
+}
+
+module.exports = { Service };
+)");
+
+  Graph graph = build_repo_graph(repo);
+
+  CHECK(has_edge(graph, "lib.analyzer.CodePathAnalyzer.enterNode",
+                 "lib.analyzer.processCodePathToEnter", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.analyzer.CodePathAnalyzer.leaveNode",
+                 "lib.analyzer.processCodePathToExit", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.analyzer.processCodePathToEnter",
+                 "lib.state.CodePathState.pushLoopContext", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.analyzer.processCodePathToExit",
+                 "lib.state.CodePathState.popLoopContext", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.analyzer.CodePathAnalyzer.enterNode",
+                 "lib.state.CodePathState.pushLoopContext", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.code-path.CodePath.constructor",
+                 "lib.state.CodePathState", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.private-field.Service.use",
+                 "lib.private-field.Loader.load", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.private-field.Service.reload",
+                 "lib.private-field.Loader.load", EdgeKind::Calls));
+}
+
 TEST_CASE(
     "JavaScript inference: fixed point propagates through wrapper chains") {
   TempRepo repo("inference-fixed-point");

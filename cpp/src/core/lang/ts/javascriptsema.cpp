@@ -14,6 +14,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1171,10 +1172,18 @@ struct JavaScriptResolver {
 
   std::unordered_map<std::string, std::vector<ReturnFact>> return_facts;
   mutable std::unordered_map<std::string, NodeId> inferred_param_types;
+  mutable std::unordered_map<NodeId, std::unordered_map<std::string, NodeId>>
+      inferred_field_types;
+  mutable std::unordered_set<NodeId> active_return_resolutions;
+  mutable std::unordered_set<std::string> active_dotted_targets;
   mutable bool parameter_inference_done = false;
 
   mutable std::unordered_map<std::string, std::optional<RawModuleInfo>>
       module_info_cache;
+  mutable std::unordered_map<std::string, std::unique_ptr<SynResult>>
+      target_synres_cache;
+  mutable std::unordered_map<std::string, std::unique_ptr<JavaScriptResolver>>
+      target_resolvers;
   mutable std::unordered_map<NodeId, std::vector<NodeId>> graph_base_cache;
   mutable bool graph_base_cache_built = false;
 
@@ -1676,6 +1685,16 @@ struct JavaScriptResolver {
     if (dot == std::string_view::npos)
       return resolve_symbol(target, src_local, predicate);
 
+    if (!active_dotted_targets.insert(std::string(target)).second)
+      return std::nullopt;
+
+    struct DottedGuard {
+      std::unordered_set<std::string> &active;
+      std::string target;
+
+      ~DottedGuard() { active.erase(target); }
+    } dotted_guard{active_dotted_targets, std::string(target)};
+
     const std::string_view head = target.substr(0, dot);
     const std::string_view rest = target.substr(dot + 1);
 
@@ -1696,6 +1715,19 @@ struct JavaScriptResolver {
         if (auto container = resolve_container_member(*import_it->second.symbol,
                                                       rest, predicate))
           return container;
+      }
+    }
+
+    const auto last_dot = target.rfind('.');
+    if (last_dot != std::string_view::npos && last_dot > 0 &&
+        last_dot + 1 < target.size()) {
+      const std::string_view receiver = target.substr(0, last_dot);
+      const std::string_view member = target.substr(last_dot + 1);
+
+      if (auto container = resolve_receiver_container(receiver, src_local)) {
+        if (auto resolved =
+                resolve_container_member(*container, member, predicate))
+          return resolved;
       }
     }
 
@@ -1731,18 +1763,118 @@ struct JavaScriptResolver {
     return std::nullopt;
   }
 
+  void merge_external_param_types(
+      const std::unordered_map<std::string, NodeId> &external) const {
+    for (const auto &[param, type] : external)
+      inferred_param_types.try_emplace(param, type);
+  }
+
+  const JavaScriptResolver *target_resolver_for_file(FileId target_id) const {
+    const FileRecord *file = graph.file(target_id);
+
+    if (!file)
+      return nullptr;
+
+    if (auto it = target_resolvers.find(file->path);
+        it != target_resolvers.end())
+      return it->second.get();
+
+    auto module_it = modules.by_path.find(file->path);
+
+    if (module_it == modules.by_path.end())
+      return nullptr;
+
+    try {
+      JavaScriptTSExtractor extractor(repo_root);
+      auto syn = std::make_unique<SynResult>();
+      *syn = extractor.extract_syn(repo_root / file->path);
+
+      const ModuleInfo &info = module_it->second;
+      auto resolver = std::make_unique<JavaScriptResolver>(
+          graph, *syn, info.file_id, info.path, info.module, repo_root,
+          modules);
+      const JavaScriptResolver *ptr = resolver.get();
+      target_synres_cache.emplace(file->path, std::move(syn));
+      target_resolvers.emplace(file->path, std::move(resolver));
+      ptr->infer_parameter_types();
+      return ptr;
+    } catch (const std::exception &) {
+      return nullptr;
+    }
+  }
+
+  std::optional<NodeId>
+  resolve_field_type(NodeId container_id, std::string_view member,
+                     bool (*predicate)(NodeKind),
+                     std::unordered_set<const RawBinding *> &visited) const {
+    const Node *container = graph.node(container_id);
+
+    if (!container)
+      return std::nullopt;
+
+    if (container->file_id != file_id) {
+      if (const JavaScriptResolver *target =
+              target_resolver_for_file(container->file_id)) {
+        target->merge_external_param_types(inferred_param_types);
+        return target->resolve_field_type(container_id, member, predicate,
+                                          visited);
+      }
+    }
+
+    if (auto fields = inferred_field_types.find(container_id);
+        fields != inferred_field_types.end()) {
+      auto field = fields->second.find(std::string(member));
+
+      if (field != fields->second.end()) {
+        const Node *field_node = graph.node(field->second);
+
+        if (field_node && predicate(field_node->kind))
+          return field->second;
+      }
+    }
+
+    if (const RawBinding *binding =
+            find_scope_binding(container->qualified_name, member)) {
+      if (auto id = resolve_binding_target_type(binding, predicate, visited))
+        return id;
+    }
+
+    return resolve_container_member(container_id, member, predicate);
+  }
+
   std::optional<NodeId> resolve_function_return_type(
       NodeId callee_id, bool (*predicate)(NodeKind),
       std::unordered_set<const RawBinding *> &visited) const {
     const Node *callee = graph.node(callee_id);
 
-    if (!callee || callee->file_id != file_id)
+    if (!callee)
       return std::nullopt;
+
+    if (callee->file_id != file_id) {
+      if (const JavaScriptResolver *target =
+              target_resolver_for_file(callee->file_id)) {
+        target->merge_external_param_types(inferred_param_types);
+        return target->resolve_function_return_type(callee_id, predicate,
+                                                    visited);
+      }
+
+      return std::nullopt;
+    }
 
     auto facts = return_facts.find(callee->qualified_name);
 
     if (facts == return_facts.end())
       return std::nullopt;
+
+    if (!active_return_resolutions.insert(callee_id).second)
+      return std::nullopt;
+
+    struct ActiveGuard {
+      std::unordered_set<NodeId> &active;
+      NodeId id;
+
+      ~ActiveGuard() { active.erase(id); }
+    } guard{active_return_resolutions, callee_id};
 
     auto local_it = local_by_qname.find(callee->qualified_name);
 
@@ -1756,12 +1888,33 @@ struct JavaScriptResolver {
       if (fact.target.empty())
         continue;
 
-      if (fact.is_call && !fact.is_new)
-        continue;
-
       std::unordered_set<const RawBinding *> fact_visited = visited;
-      auto type = resolve_expression_type(fact.target, callee_local,
-                                          is_receiver_type, fact_visited);
+      std::optional<NodeId> type;
+
+      if (fact.is_call) {
+        if (fact.is_new) {
+          type = resolve_expression_type(fact.target, callee_local,
+                                         is_receiver_type, fact_visited);
+        } else {
+          auto called = resolve_expression_type(fact.target, callee_local,
+                                                is_callable, fact_visited);
+
+          if (called) {
+            const Node *called_node = graph.node(*called);
+
+            if (called_node && called_node->kind == NodeKind::Class) {
+              if (predicate(called_node->kind))
+                type = called;
+            } else {
+              type = resolve_function_return_type(*called, predicate,
+                                                  fact_visited);
+            }
+          }
+        }
+      } else {
+        type = resolve_expression_type(fact.target, callee_local,
+                                       is_receiver_type, fact_visited);
+      }
 
       if (!type)
         continue;
@@ -1833,36 +1986,55 @@ struct JavaScriptResolver {
     if (target.empty())
       return std::nullopt;
 
-    if (target.starts_with("this.")) {
-      const auto owner_id = find_this_owner(context_local);
-
-      if (!owner_id)
-        return std::nullopt;
-
-      const std::string_view member = target.substr(5);
-      const Node *owner = graph.node(*owner_id);
+    if (target == "this" || target == "super") {
+      auto owner = find_this_owner(context_local);
 
       if (!owner)
         return std::nullopt;
 
-      if (const RawBinding *binding =
-              find_scope_binding(owner->qualified_name, member)) {
-        if (auto id = resolve_binding_target_type(binding, predicate, visited))
-          return id;
-      }
+      const Node *owner_node = graph.node(*owner);
 
-      return resolve_container_member(*owner_id, member, predicate);
+      if (owner_node && predicate(owner_node->kind))
+        return owner;
+
+      return std::nullopt;
     }
 
-    if (target.find('.') == std::string_view::npos) {
-      if (const RawBinding *binding = find_binding(target, context_local)) {
-        if (!binding->target.empty()) {
-          if (auto id =
-                  resolve_binding_target_type(binding, predicate, visited))
-            return id;
+    const auto dot = target.rfind('.');
 
-          return std::nullopt;
+    if (dot != std::string_view::npos && dot > 0 && dot + 1 < target.size()) {
+      const std::string_view receiver = target.substr(0, dot);
+      const std::string_view member = target.substr(dot + 1);
+      std::optional<NodeId> receiver_type;
+
+      if (receiver == "this") {
+        receiver_type = find_this_owner(context_local);
+      } else {
+        receiver_type = resolve_expression_type(receiver, context_local,
+                                                is_reference_target, visited);
+      }
+
+      if (receiver_type) {
+        const Node *receiver_node = graph.node(*receiver_type);
+
+        if (receiver_node && (receiver_node->kind == NodeKind::Class ||
+                              receiver_node->kind == NodeKind::Function ||
+                              receiver_node->kind == NodeKind::Variable)) {
+          if (auto field = resolve_field_type(*receiver_type, member, predicate,
+                                              visited))
+            return field;
         }
+      }
+
+      return resolve_target(target, context_local, predicate);
+    }
+
+    if (const RawBinding *binding = find_binding(target, context_local)) {
+      if (!binding->target.empty()) {
+        if (auto id = resolve_binding_target_type(binding, predicate, visited))
+          return id;
+
+        return std::nullopt;
       }
     }
 
@@ -1871,25 +2043,9 @@ struct JavaScriptResolver {
 
   std::optional<NodeId> resolve_receiver_type(std::string_view receiver,
                                               NodeId src_local) const {
-    if (receiver == "this")
-      return find_this_owner(src_local);
-
-    if (receiver.starts_with("this.")) {
-      std::unordered_set<const RawBinding *> visited;
-      return resolve_expression_type(receiver, src_local, is_receiver_type,
-                                     visited);
-    }
-
-    if (receiver.find('.') == std::string_view::npos) {
-      if (const RawBinding *binding = find_binding(receiver, src_local)) {
-        std::unordered_set<const RawBinding *> visited;
-        if (auto id =
-                resolve_binding_target_type(binding, is_receiver_type, visited))
-          return id;
-      }
-    }
-
-    return resolve_target(receiver, src_local, is_receiver_type);
+    std::unordered_set<const RawBinding *> visited;
+    return resolve_expression_type(receiver, src_local, is_receiver_type,
+                                   visited);
   }
 
   std::optional<NodeId> resolve_receiver_container(std::string_view receiver,
@@ -1897,43 +2053,16 @@ struct JavaScriptResolver {
     if (receiver == "this")
       return find_this_owner(src_local);
 
-    if (receiver.starts_with("this.")) {
-      std::unordered_set<const RawBinding *> visited;
-      if (auto id = resolve_expression_type(receiver, src_local,
-                                            is_receiver_type, visited))
+    std::unordered_set<const RawBinding *> visited;
+
+    if (auto id = resolve_expression_type(receiver, src_local,
+                                          is_reference_target, visited)) {
+      const Node *node = graph.node(*id);
+
+      if (node &&
+          (node->kind == NodeKind::Class || node->kind == NodeKind::Function ||
+           node->kind == NodeKind::Variable))
         return id;
-
-      if (auto id = resolve_expression_type(receiver, src_local,
-                                            is_reference_target, visited)) {
-        const Node *node = graph.node(*id);
-
-        if (node && (node->kind == NodeKind::Class ||
-                     node->kind == NodeKind::Function ||
-                     node->kind == NodeKind::Variable))
-          return id;
-      }
-
-      return std::nullopt;
-    }
-
-    if (receiver.find('.') == std::string_view::npos) {
-      if (const RawBinding *binding = find_binding(receiver, src_local)) {
-        std::unordered_set<const RawBinding *> visited;
-        if (auto id =
-                resolve_binding_target_type(binding, is_receiver_type, visited))
-          return id;
-      }
-
-      if (auto id = resolve_symbol(receiver, src_local, is_reference_target)) {
-        const Node *node = graph.node(*id);
-
-        if (node && (node->kind == NodeKind::Class ||
-                     node->kind == NodeKind::Function ||
-                     node->kind == NodeKind::Variable))
-          return id;
-      }
-
-      return std::nullopt;
     }
 
     if (auto id = resolve_target(receiver, src_local, is_reference_target)) {
@@ -2260,16 +2389,28 @@ struct JavaScriptResolver {
 
     parameter_inference_done = true;
 
-    using InferenceState = std::vector<std::pair<std::string, NodeId>>;
+    using ParamState = std::vector<std::pair<std::string, NodeId>>;
+    using FieldState = std::vector<std::tuple<NodeId, std::string, NodeId>>;
+    using InferenceState = std::pair<ParamState, FieldState>;
 
-    const auto state_key = [](const auto &types) {
-      InferenceState key(types.begin(), types.end());
-      std::sort(key.begin(), key.end());
-      return key;
+    const auto state_key = [](const auto &params, const auto &fields) {
+      ParamState param_key(params.begin(), params.end());
+      std::sort(param_key.begin(), param_key.end());
+
+      FieldState field_key;
+
+      for (const auto &[owner, owner_fields] : fields) {
+        for (const auto &[field_name, field_type] : owner_fields) {
+          field_key.emplace_back(owner, field_name, field_type);
+        }
+      }
+
+      std::sort(field_key.begin(), field_key.end());
+      return InferenceState{std::move(param_key), std::move(field_key)};
     };
 
     std::set<InferenceState> seen_states;
-    seen_states.insert(state_key(inferred_param_types));
+    seen_states.insert(state_key(inferred_param_types, inferred_field_types));
 
     while (true) {
       std::unordered_map<std::string, std::set<NodeId>> candidates;
@@ -2285,7 +2426,7 @@ struct JavaScriptResolver {
 
         const Node *callee_node = graph.node(*callee);
 
-        if (!callee_node || callee_node->file_id != file_id)
+        if (!callee_node)
           continue;
 
         if (callee_node->kind != NodeKind::Function &&
@@ -2337,20 +2478,81 @@ struct JavaScriptResolver {
         }
       }
 
-      std::unordered_map<std::string, NodeId> next;
+      std::unordered_map<NodeId,
+                         std::unordered_map<std::string, std::set<NodeId>>>
+          field_candidates;
+
+      for (const RawPropertyAssignment &assignment :
+           synres.property_assignments) {
+        if (assignment.receiver.empty() || assignment.property.empty() ||
+            assignment.target.empty())
+          continue;
+
+        std::unordered_set<const RawBinding *> receiver_visited;
+        auto receiver_type =
+            resolve_expression_type(assignment.receiver, assignment.scope_local,
+                                    is_reference_target, receiver_visited);
+
+        if (!receiver_type)
+          continue;
+
+        const Node *receiver_node = graph.node(*receiver_type);
+
+        if (!receiver_node || (receiver_node->kind != NodeKind::Class &&
+                               receiver_node->kind != NodeKind::Function &&
+                               receiver_node->kind != NodeKind::Variable))
+          continue;
+
+        RawBinding value_binding{};
+        value_binding.scope_local = assignment.scope_local;
+        value_binding.target = assignment.target;
+        value_binding.is_call = assignment.is_call;
+        value_binding.is_new = assignment.is_new;
+
+        std::unordered_set<const RawBinding *> value_visited;
+        auto value_type = resolve_binding_target_type(
+            &value_binding, is_receiver_type, value_visited);
+
+        if (!value_type)
+          continue;
+
+        const Node *value_node = graph.node(*value_type);
+
+        if (!value_node || !is_receiver_type(value_node->kind))
+          continue;
+
+        field_candidates[*receiver_type][assignment.property].insert(
+            *value_type);
+      }
+
+      std::unordered_map<std::string, NodeId> next_params;
 
       for (const auto &[param_name, types] : candidates) {
         if (types.size() == 1)
-          next.emplace(param_name, *types.begin());
+          next_params.emplace(param_name, *types.begin());
       }
 
-      if (next == inferred_param_types)
+      std::unordered_map<NodeId, std::unordered_map<std::string, NodeId>>
+          next_fields;
+
+      for (const auto &[owner, owner_fields] : field_candidates) {
+        for (const auto &[field_name, types] : owner_fields) {
+          if (types.size() == 1)
+            next_fields[owner][field_name] = *types.begin();
+        }
+      }
+
+      if (next_params == inferred_param_types &&
+          next_fields == inferred_field_types)
         break;
 
-      if (!seen_states.insert(state_key(next)).second)
+      InferenceState next_state = state_key(next_params, next_fields);
+
+      if (!seen_states.insert(next_state).second)
         break;
 
-      inferred_param_types = std::move(next);
+      inferred_param_types = std::move(next_params);
+      inferred_field_types = std::move(next_fields);
     }
   }
 

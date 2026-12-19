@@ -62,6 +62,15 @@ struct RawReturnType {
   bool is_new = false;
 };
 
+struct RawPropertyAssignment {
+  NodeId scope_local = kInvalidNodeId;
+  std::string receiver;
+  std::string property;
+  std::string target;
+  bool is_call = false;
+  bool is_new = false;
+};
+
 struct SynResult {
 private:
   struct TSTreeDeleter {
@@ -78,6 +87,7 @@ public:
   std::vector<RawImport> imports;
   std::vector<RawBinding> bindings;
   std::vector<RawReturnType> return_types;
+  std::vector<RawPropertyAssignment> property_assignments;
 
   std::unique_ptr<TSTree, TSTreeDeleter> tstree;
 };
