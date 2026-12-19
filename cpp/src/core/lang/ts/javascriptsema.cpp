@@ -2260,7 +2260,18 @@ struct JavaScriptResolver {
 
     parameter_inference_done = true;
 
-    for (int pass = 0; pass < 2; ++pass) {
+    using InferenceState = std::vector<std::pair<std::string, NodeId>>;
+
+    const auto state_key = [](const auto &types) {
+      InferenceState key(types.begin(), types.end());
+      std::sort(key.begin(), key.end());
+      return key;
+    };
+
+    std::set<InferenceState> seen_states;
+    seen_states.insert(state_key(inferred_param_types));
+
+    while (true) {
       std::unordered_map<std::string, std::set<NodeId>> candidates;
 
       for (const RawRef &ref : synres.unresolved_refs) {
@@ -2334,6 +2345,9 @@ struct JavaScriptResolver {
       }
 
       if (next == inferred_param_types)
+        break;
+
+      if (!seen_states.insert(state_key(next)).second)
         break;
 
       inferred_param_types = std::move(next);

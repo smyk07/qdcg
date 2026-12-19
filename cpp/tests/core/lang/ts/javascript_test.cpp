@@ -1058,6 +1058,55 @@ TEST_CASE("JavaScript CommonJS: requires, exports, prototype/object methods "
       has_edge(graph, "lib.ambig.useTargets", "lib.ambig.B", EdgeKind::Calls));
 }
 
+TEST_CASE(
+    "JavaScript inference: fixed point propagates through wrapper chains") {
+  TempRepo repo("inference-fixed-point");
+  repo.write("lib/view.js", R"(class View {
+  render() {
+    return 1;
+  }
+}
+module.exports = View;
+)");
+  repo.write("lib/chain.js", R"(var View = require('./view');
+
+function renderTarget(value) {
+  return value.render();
+}
+
+function wrapOne(value) {
+  return renderTarget(value);
+}
+
+function wrapTwo(value) {
+  return wrapOne(value);
+}
+
+function wrapThree(value) {
+  return wrapTwo(value);
+}
+
+function run() {
+  return wrapThree(new View());
+}
+
+exports.run = run;
+)");
+
+  Graph graph = build_repo_graph(repo);
+
+  CHECK(
+      has_edge(graph, "lib.chain.run", "lib.chain.wrapThree", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.chain.wrapThree", "lib.chain.wrapTwo",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.chain.wrapTwo", "lib.chain.wrapOne",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.chain.wrapOne", "lib.chain.renderTarget",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.chain.renderTarget", "lib.view.View.render",
+                 EdgeKind::Calls));
+}
+
 TEST_CASE("JavaScript CommonJS: existing query operations and inference") {
   TempRepo repo("cjs-queries");
   write_commonjs_repo(repo);
