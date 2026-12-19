@@ -157,6 +157,16 @@ def _evaluate(
 
         if kind == "field":
             if not isinstance(value, dict):
+                if isinstance(value, list):
+                    if not path:
+                        raise FilterError(
+                            "results is an array; use [] at the root, "
+                            "e.g. [].{file,references}"
+                        )
+                    raise FilterError(
+                        f"cannot select field '{data}' from array at "
+                        f"{_format_path(path)}; use [] to traverse arrays"
+                    )
                 raise FilterError(
                     f"cannot select field '{data}' from non-object at {_format_path(path)}"
                 )
@@ -178,6 +188,16 @@ def _evaluate(
             ]
         else:  # project
             if not isinstance(value, dict):
+                if isinstance(value, list) and not path:
+                    raise FilterError(
+                        "results is an array; use [] at the root, "
+                        "e.g. [].{file,references}"
+                    )
+                if isinstance(value, list):
+                    raise FilterError(
+                        f"filter projection expects an object at "
+                        f"{_format_path(path)}; use [] to traverse arrays"
+                    )
                 raise FilterError(
                     f"filter projection expects an object at {_format_path(path)}"
                 )

@@ -39,6 +39,7 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
 
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
+qdcg query find_refs pkg.mod.func --filter '[].{file,references: [references[].{line,kind,snippet}]}'
 qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
 qdcg query impact_analysis pkg.mod.func -c 3 --filter '{targets,summary,direct: direct_dependents[].{qualified_name,file,line},files: affected_files,module_importers}'
 qdcg query file_summary pkg/mod.py --filter '{file,symbols: [symbols[].{name,qualified_name,line,end_line}]}'

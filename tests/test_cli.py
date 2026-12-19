@@ -168,6 +168,50 @@ class OutputFilterTest(unittest.TestCase):
             },
         )
 
+    def test_find_refs_array_root_projection(self) -> None:
+        response = self.response(
+            [
+                {
+                    "file": "a.py",
+                    "references": [
+                        {"line": 10, "kind": "calls", "snippet": "foo()"},
+                        {"line": 12, "kind": "references", "snippet": "foo"},
+                    ],
+                }
+            ]
+        )
+
+        filtered = apply_filter(
+            response,
+            "[].{file,references: [references[].{line,kind,snippet}]}",
+        )
+
+        self.assertEqual(
+            filtered["results"],
+            [
+                {
+                    "file": "a.py",
+                    "references": [
+                        {"line": 10, "kind": "calls", "snippet": "foo()"},
+                        {"line": 12, "kind": "references", "snippet": "foo"},
+                    ],
+                }
+            ],
+        )
+
+    def test_array_root_field_selector_hint(self) -> None:
+        response = self.response(
+            [{"file": "a.py", "references": [{"line": 10, "kind": "calls"}]}]
+        )
+
+        with self.assertRaisesRegex(
+            FilterError, "results is an array; use \[\] at the root"
+        ):
+            apply_filter(response, "references[].{line,kind}")
+
+        with self.assertRaisesRegex(FilterError, "use \[\] to traverse arrays"):
+            apply_filter(response, "[].references.{line}")
+
     def test_nested_file_summary_projection(self) -> None:
         response = self.response(
             {

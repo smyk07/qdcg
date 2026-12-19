@@ -83,6 +83,8 @@ Find incoming references, calls, imports, and inheritance edges for a symbol.
 
 ```bash
 qdcg query find_refs pkg.module.function
+qdcg query find_refs pkg.module.function \
+  --filter '[].{file,references: [references[].{line,kind,snippet}]}'
 ```
 
 Returns semantic references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet; structural `contains`/`defines` edges are excluded. JavaScript JSX component usages appear as `references` edges. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.

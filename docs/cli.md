@@ -71,6 +71,8 @@ Examples:
 
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
+qdcg query find_refs pkg.mod.func \
+  --filter '[].{file,references: [references[].{line,kind,snippet}]}'
 qdcg query find_dependents pkg.mod.func -c 2 \
   --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
 qdcg query file_summary src/requests/sessions.py \
