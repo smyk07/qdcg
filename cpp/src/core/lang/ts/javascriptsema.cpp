@@ -1170,7 +1170,13 @@ struct JavaScriptResolver {
     bool is_new = false;
   };
 
+  struct ParameterMetadata {
+    std::uint32_t index = 0;
+    std::string property;
+  };
+
   std::unordered_map<std::string, std::vector<ReturnFact>> return_facts;
+  std::unordered_map<std::string, ParameterMetadata> parameter_metadata;
   mutable std::unordered_map<std::string, NodeId> inferred_param_types;
   mutable std::unordered_map<NodeId, std::unordered_map<std::string, NodeId>>
       inferred_field_types;
@@ -1234,6 +1240,17 @@ struct JavaScriptResolver {
               .is_call = return_type.is_call,
               .is_new = return_type.is_new,
           });
+    }
+
+    for (const RawParameterBinding &parameter : synres.parameter_bindings) {
+      if (parameter.parameter_qname.empty())
+        continue;
+
+      parameter_metadata.try_emplace(parameter.parameter_qname,
+                                     ParameterMetadata{
+                                         .index = parameter.index,
+                                         .property = parameter.property,
+                                     });
     }
 
     build_imports();
@@ -1572,6 +1589,25 @@ struct JavaScriptResolver {
       if (id && node_has_contains_kind(*id, NodeKind::Method))
         return id;
     }
+
+    return std::nullopt;
+  }
+
+  std::optional<NodeId> resolve_super_type(NodeId src_local) const {
+    auto owner = find_this_owner(src_local);
+
+    if (!owner)
+      return std::nullopt;
+
+    const Node *owner_node = graph.node(*owner);
+
+    if (!owner_node || owner_node->kind != NodeKind::Class)
+      return std::nullopt;
+
+    auto bases = class_bases(*owner);
+
+    if (bases.size() == 1)
+      return bases.front();
 
     return std::nullopt;
   }
@@ -1987,7 +2023,8 @@ struct JavaScriptResolver {
       return std::nullopt;
 
     if (target == "this" || target == "super") {
-      auto owner = find_this_owner(context_local);
+      auto owner = target == "this" ? find_this_owner(context_local)
+                                    : resolve_super_type(context_local);
 
       if (!owner)
         return std::nullopt;
@@ -2450,31 +2487,75 @@ struct JavaScriptResolver {
         std::sort(params.begin(), params.end(),
                   [](const Node *a, const Node *b) { return a->id < b->id; });
 
-        const std::size_t count =
-            std::min(params.size(), ref.call_arguments.size());
+        const auto metadata_for =
+            [&](const Node *param) -> const ParameterMetadata * {
+          auto it = parameter_metadata.find(param->qualified_name);
+          return it == parameter_metadata.end() ? nullptr : &it->second;
+        };
+        const bool has_metadata =
+            std::ranges::any_of(params, [&](const Node *param) {
+              return metadata_for(param) != nullptr;
+            });
 
-        for (std::size_t i = 0; i < count; ++i) {
-          const RawCallArgument &argument = ref.call_arguments[i];
-
-          if (argument.target.empty())
-            continue;
-
-          if (argument.is_call && !argument.is_new)
-            continue;
+        auto add_argument_candidate = [&](const Node *param,
+                                          const std::string &target,
+                                          bool is_call, bool is_new) {
+          if (target.empty() || (is_call && !is_new))
+            return;
 
           std::unordered_set<const RawBinding *> visited;
-          auto type = resolve_expression_type(argument.target, ref.src_local,
+          auto type = resolve_expression_type(target, ref.src_local,
                                               is_receiver_type, visited);
 
           if (!type)
-            continue;
+            return;
 
           const Node *type_node = graph.node(*type);
 
           if (!type_node || !is_receiver_type(type_node->kind))
+            return;
+
+          candidates[param->qualified_name].insert(*type);
+        };
+
+        for (std::size_t i = 0; i < ref.call_arguments.size(); ++i) {
+          const RawCallArgument &argument = ref.call_arguments[i];
+
+          if (!argument.properties.empty()) {
+            for (const RawCallArgumentProperty &property :
+                 argument.properties) {
+              for (const Node *param : params) {
+                const ParameterMetadata *meta = metadata_for(param);
+
+                if (!meta || meta->index != i ||
+                    meta->property != property.name)
+                  continue;
+
+                add_argument_candidate(param, property.target, property.is_call,
+                                       property.is_new);
+              }
+            }
+
+            continue;
+          }
+
+          if (argument.target.empty())
             continue;
 
-          candidates[params[i]->qualified_name].insert(*type);
+          if (has_metadata) {
+            for (const Node *param : params) {
+              const ParameterMetadata *meta = metadata_for(param);
+
+              if (!meta || meta->index != i || !meta->property.empty())
+                continue;
+
+              add_argument_candidate(param, argument.target, argument.is_call,
+                                     argument.is_new);
+            }
+          } else if (i < params.size()) {
+            add_argument_candidate(params[i], argument.target, argument.is_call,
+                                   argument.is_new);
+          }
         }
       }
 

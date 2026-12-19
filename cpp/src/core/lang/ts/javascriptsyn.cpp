@@ -501,6 +501,66 @@ void collect_require_destructure(
   }
 }
 
+RawCallArgument collect_object_argument(TSNode object,
+                                        std::string_view source) {
+  RawCallArgument argument;
+  const std::uint32_t count = ts_node_child_count(object);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode member = ts_node_child(object, i);
+
+    if (!ts_node_is_named(member))
+      continue;
+
+    const std::string_view member_type = ts_node_type(member);
+
+    if (member_type == "pair") {
+      const TSNode key = child_by_field(member, "key");
+      const TSNode value = child_by_field(member, "value");
+
+      if (ts_node_is_null(key) || ts_node_is_null(value))
+        continue;
+
+      std::string name = std::string_view(ts_node_type(key)) == "string"
+                             ? string_literal_value(key, source)
+                             : trimmed_text(key, source);
+
+      if (name.empty())
+        continue;
+
+      bool is_call = false;
+      bool is_new = false;
+      auto target = expression_target(value, source, is_call, &is_new);
+
+      if (!target || target->empty())
+        continue;
+
+      argument.properties.push_back({
+          .name = std::move(name),
+          .target = std::move(*target),
+          .is_call = is_call,
+          .is_new = is_new,
+      });
+      continue;
+    }
+
+    if (member_type == "shorthand_property_identifier") {
+      const std::string name = trimmed_text(member, source);
+
+      if (!name.empty()) {
+        argument.properties.push_back({
+            .name = name,
+            .target = name,
+            .is_call = false,
+            .is_new = false,
+        });
+      }
+    }
+  }
+
+  return argument;
+}
+
 std::vector<RawCallArgument> collect_call_arguments(TSNode call_or_new,
                                                     std::string_view source) {
   std::vector<RawCallArgument> out;
@@ -520,6 +580,11 @@ std::vector<RawCallArgument> collect_call_arguments(TSNode call_or_new,
 
     if (ts_node_type(child) == std::string_view("spread_element")) {
       out.push_back({});
+      continue;
+    }
+
+    if (ts_node_type(child) == std::string_view("object")) {
+      out.push_back(collect_object_argument(child, source));
       continue;
     }
 
@@ -852,7 +917,81 @@ NodeModifiers method_modifiers(TSNode node) {
   return modifiers;
 }
 
-void append_parameter_nodes(TSNode function_node,
+void collect_parameter_properties(
+    TSNode pattern, std::string_view source,
+    std::unordered_map<std::uint32_t, std::string> &properties) {
+  if (ts_node_is_null(pattern) || !ts_node_is_named(pattern))
+    return;
+
+  const std::string_view type = ts_node_type(pattern);
+
+  if (type == "assignment_pattern") {
+    collect_parameter_properties(child_by_field(pattern, "left"), source,
+                                 properties);
+    return;
+  }
+
+  if (type != "object_pattern")
+    return;
+
+  const std::uint32_t count = ts_node_child_count(pattern);
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const TSNode member = ts_node_child(pattern, i);
+
+    if (!ts_node_is_named(member))
+      continue;
+
+    const std::string_view member_type = ts_node_type(member);
+
+    if (member_type == "shorthand_property_identifier_pattern") {
+      const std::string name = trimmed_text(member, source);
+
+      if (!name.empty())
+        properties[ts_node_start_byte(member)] = name;
+
+      continue;
+    }
+
+    if (member_type == "object_assignment_pattern") {
+      const TSNode left = child_by_field(member, "left");
+
+      if (!ts_node_is_null(left) &&
+          ts_node_type(left) ==
+              std::string_view("shorthand_property_identifier_pattern")) {
+        const std::string name = trimmed_text(left, source);
+
+        if (!name.empty())
+          properties[ts_node_start_byte(left)] = name;
+      }
+
+      continue;
+    }
+
+    if (member_type == "pair_pattern") {
+      const TSNode key = child_by_field(member, "key");
+      const TSNode value = child_by_field(member, "value");
+
+      if (ts_node_is_null(key) || ts_node_is_null(value))
+        continue;
+
+      const std::string name = std::string_view(ts_node_type(key)) == "string"
+                                   ? string_literal_value(key, source)
+                                   : trimmed_text(key, source);
+
+      if (name.empty())
+        continue;
+
+      std::vector<TSNode> names;
+      collect_pattern_names(value, source, names);
+
+      for (TSNode name_node : names)
+        properties[ts_node_start_byte(name_node)] = name;
+    }
+  }
+}
+
+void append_parameter_nodes(TSNode function_node, NodeId function_local,
                             std::string_view function_prefix,
                             std::string_view source, SynResult &res,
                             std::unordered_set<std::uint32_t> &binding_names) {
@@ -876,15 +1015,32 @@ void append_parameter_nodes(TSNode function_node,
       parameter_spans.push_back(single);
   }
 
+  std::uint32_t parameter_index = 0;
+
   for (TSNode param : parameter_spans) {
     std::vector<TSNode> names;
     collect_pattern_names(param, source, names);
 
+    std::unordered_map<std::uint32_t, std::string> properties;
+    collect_parameter_properties(param, source, properties);
+
     for (TSNode name_node : names) {
       binding_names.insert(ts_node_start_byte(name_node));
-      res.nodes.push_back(make_node(param, name_node, NodeKind::Parameter,
-                                    source, function_prefix));
+      Node node = make_node(param, name_node, NodeKind::Parameter, source,
+                            function_prefix);
+      const std::string parameter_qname = node.qualified_name;
+      res.nodes.push_back(std::move(node));
+      res.parameter_bindings.push_back({
+          .function_local = function_local,
+          .parameter_qname = parameter_qname,
+          .index = parameter_index,
+          .property = properties.contains(ts_node_start_byte(name_node))
+                          ? properties[ts_node_start_byte(name_node)]
+                          : std::string{},
+      });
     }
+
+    ++parameter_index;
   }
 }
 
@@ -1551,7 +1707,7 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
       local_defs.emplace(ts_node_start_byte(n), local);
       binding_names.insert(ts_node_start_byte(name_node));
 
-      append_parameter_nodes(n, qualify(prefix, name), source, res,
+      append_parameter_nodes(n, local, qualify(prefix, name), source, res,
                              binding_names);
     }
 
@@ -1595,7 +1751,7 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
       if (!ts_node_is_null(own_name))
         binding_names.insert(ts_node_start_byte(own_name));
 
-      append_parameter_nodes(n, qualify(prefix, name), source, res,
+      append_parameter_nodes(n, local, qualify(prefix, name), source, res,
                              binding_names);
     }
 
@@ -1642,7 +1798,7 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
       local_defs.emplace(ts_node_start_byte(n), local);
       binding_names.insert(ts_node_start_byte(name_node));
 
-      append_parameter_nodes(n, qualify(prefix, name), source, res,
+      append_parameter_nodes(n, local, qualify(prefix, name), source, res,
                              binding_names);
     }
 

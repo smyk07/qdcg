@@ -1186,6 +1186,114 @@ module.exports = { Service };
 }
 
 TEST_CASE(
+    "JavaScript inference: destructured wrappers and this/super arguments") {
+  TempRepo repo("wrapper-arguments");
+  repo.write("lib/linter.js", R"(class Linter {
+  verifyAndFix(text) {
+    return text;
+  }
+}
+module.exports = Linter;
+)");
+  repo.write("lib/helpers.js", R"(var Linter = require('./linter');
+
+function verifyText({ text, linter }) {
+  return linter.verifyAndFix(text);
+}
+
+function lintFile(filePath, linter) {
+  function readAndVerifyFile() {
+    return verifyText({ text: filePath, linter });
+  }
+
+  return readAndVerifyFile();
+}
+
+function run(linter) {
+  return lintFile('a.js', linter);
+}
+
+function testCaller() {
+  return run(new Linter());
+}
+
+class Base {
+  handle() {
+    return 1;
+  }
+}
+
+class Child extends Base {
+  run() {
+    return helperThis(this);
+  }
+
+  callBase() {
+    return helperSuper(super);
+  }
+}
+
+function helperThis(target) {
+  return target.handle();
+}
+
+function helperSuper(target) {
+  return target.handle();
+}
+
+class A {
+  render() {
+    return 1;
+  }
+}
+
+class B {
+  render() {
+    return 2;
+  }
+}
+
+function ambiguous({ target }) {
+  return target.render();
+}
+
+function testAmbiguous() {
+  ambiguous({ target: new A() });
+  ambiguous({ target: new B() });
+}
+
+exports.testCaller = testCaller;
+)");
+
+  Graph graph = build_repo_graph(repo);
+
+  CHECK(has_edge(graph, "lib.helpers.testCaller", "lib.helpers.run",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.run", "lib.helpers.lintFile",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.lintFile",
+                 "lib.helpers.lintFile.readAndVerifyFile", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.lintFile.readAndVerifyFile",
+                 "lib.helpers.verifyText", EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.verifyText",
+                 "lib.linter.Linter.verifyAndFix", EdgeKind::Calls));
+
+  CHECK(has_edge(graph, "lib.helpers.Child.run", "lib.helpers.helperThis",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.helperThis", "lib.helpers.Base.handle",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.Child.callBase", "lib.helpers.helperSuper",
+                 EdgeKind::Calls));
+  CHECK(has_edge(graph, "lib.helpers.helperSuper", "lib.helpers.Base.handle",
+                 EdgeKind::Calls));
+
+  CHECK_FALSE(has_edge(graph, "lib.helpers.ambiguous", "lib.helpers.A.render",
+                       EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "lib.helpers.ambiguous", "lib.helpers.B.render",
+                       EdgeKind::Calls));
+}
+
+TEST_CASE(
     "JavaScript inference: fixed point propagates through wrapper chains") {
   TempRepo repo("inference-fixed-point");
   repo.write("lib/view.js", R"(class View {

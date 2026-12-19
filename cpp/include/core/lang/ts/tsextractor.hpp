@@ -16,10 +16,18 @@ struct LocalEdge {
   EdgeKind kind;
 };
 
+struct RawCallArgumentProperty {
+  std::string name;
+  std::string target;
+  bool is_call = false;
+  bool is_new = false;
+};
+
 struct RawCallArgument {
   std::string target;
   bool is_call = false;
   bool is_new = false;
+  std::vector<RawCallArgumentProperty> properties{};
 };
 
 struct RawRef {
@@ -71,6 +79,13 @@ struct RawPropertyAssignment {
   bool is_new = false;
 };
 
+struct RawParameterBinding {
+  NodeId function_local = kInvalidNodeId;
+  std::string parameter_qname;
+  std::uint32_t index = 0;
+  std::string property;
+};
+
 struct SynResult {
 private:
   struct TSTreeDeleter {
@@ -88,6 +103,7 @@ public:
   std::vector<RawBinding> bindings;
   std::vector<RawReturnType> return_types;
   std::vector<RawPropertyAssignment> property_assignments;
+  std::vector<RawParameterBinding> parameter_bindings;
 
   std::unique_ptr<TSTree, TSTreeDeleter> tstree;
 };
