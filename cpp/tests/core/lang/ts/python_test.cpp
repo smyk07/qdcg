@@ -1570,3 +1570,58 @@ def run():
   CHECK(has_edge("use.process", "state.State.push", EdgeKind::Calls));
   CHECK(has_edge("use.run", "use.process", EdgeKind::Calls));
 }
+
+TEST_CASE("PythonTSExtractor: cyclic cross-file inference terminates") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-py-cyclic";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto write = [&](std::string_view name, std::string_view content) {
+    std::ofstream(repo / name) << content;
+  };
+
+  write("a.py", R"(from b import Helper
+
+class Base:
+    def __init__(self):
+        self.helper = Helper()
+
+    def run(self):
+        return self.helper.work()
+)");
+  write("b.py", R"(from a import Base
+
+class Helper:
+    def work(self):
+        return 1
+
+def build():
+    base = Base()
+    return base.run()
+)");
+
+  IndexOptions opts{repo, repo / ".qdcg", ""};
+  auto update = build_full(opts);
+  std::filesystem::remove_all(repo);
+
+  REQUIRE(update.result.warnings.empty());
+  const Graph &graph = update.graph;
+
+  auto has_edge = [&](std::string_view source, std::string_view target,
+                      EdgeKind kind) {
+    auto src_ids = graph.find_exact(source);
+    auto dst_ids = graph.find_exact(target);
+
+    REQUIRE(src_ids.size() == 1);
+    REQUIRE(dst_ids.size() == 1);
+
+    return std::ranges::any_of(graph.edges, [&](const Edge &edge) {
+      return edge.src == src_ids.front() && edge.dst == dst_ids.front() &&
+             edge.kind == kind;
+    });
+  };
+
+  CHECK(has_edge("b.build", "a.Base", EdgeKind::Calls));
+  CHECK(has_edge("b.build", "a.Base.run", EdgeKind::Calls));
+  CHECK(has_edge("a.Base.run", "b.Helper.work", EdgeKind::Calls));
+}

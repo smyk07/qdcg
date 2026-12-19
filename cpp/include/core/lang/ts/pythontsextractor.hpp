@@ -4,6 +4,8 @@
 
 namespace qdcg::core::lang::ts {
 
+struct PythonSemanticSharedState;
+
 struct PythonTSExtractor : public TSExtractor {
 
 public:
@@ -18,6 +20,11 @@ public:
   SemaResult extract_sema(const Graph &graph,
                           const std::filesystem::path &abs_path,
                           const SynResult &synres) override;
+
+  void begin_semantic_pass() override;
+
+private:
+  std::shared_ptr<PythonSemanticSharedState> shared_state_;
 };
 
 } // namespace qdcg::core::lang::ts

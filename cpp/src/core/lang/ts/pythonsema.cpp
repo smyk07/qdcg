@@ -17,6 +17,13 @@
 
 namespace qdcg::core::lang::ts {
 
+struct PythonSemanticSharedState {
+  std::unordered_map<std::string, NodeId> module_files;
+  bool module_files_built = false;
+  std::unordered_map<std::string, std::shared_ptr<SynResult>> target_synres;
+  std::unordered_map<std::string, std::shared_ptr<void>> target_resolvers;
+};
+
 namespace {
 
 bool is_callable(NodeKind kind) {
@@ -166,6 +173,7 @@ struct SemanticResolver {
       target_synres_cache;
   mutable std::unordered_map<std::string, std::unique_ptr<SemanticResolver>>
       target_resolvers;
+  PythonSemanticSharedState *shared_state = nullptr;
   std::unordered_map<std::string, ImportTable> imports_by_scope;
   struct ImportedModule {
     std::string module;
@@ -178,10 +186,11 @@ struct SemanticResolver {
   SemanticResolver(const Graph &graph, const SynResult &synres, FileId file_id,
                    std::string module, bool is_package,
                    const std::unordered_map<std::string, NodeId> &module_files,
-                   const std::filesystem::path &repo_root)
+                   const std::filesystem::path &repo_root,
+                   PythonSemanticSharedState *shared = nullptr)
       : graph(graph), synres(synres), file_id(file_id),
         module(std::move(module)), is_package(is_package),
-        module_files(module_files), repo_root(repo_root) {
+        module_files(module_files), repo_root(repo_root), shared_state(shared) {
     for (NodeId i = 0; i < synres.nodes.size(); ++i) {
       const Node &node = synres.nodes[i];
       local_kinds.emplace(node.qualified_name, node.kind);
@@ -753,20 +762,42 @@ struct SemanticResolver {
     if (!file)
       return nullptr;
 
-    if (auto it = target_resolvers.find(file->path);
-        it != target_resolvers.end())
+    if (shared_state) {
+      if (auto it = shared_state->target_resolvers.find(file->path);
+          it != shared_state->target_resolvers.end())
+        return static_cast<SemanticResolver *>(it->second.get());
+    } else if (auto it = target_resolvers.find(file->path);
+               it != target_resolvers.end()) {
       return it->second.get();
+    }
 
     try {
       const std::filesystem::path abs_path = repo_root / file->path;
       PythonTSExtractor extractor(repo_root);
+
+      if (shared_state) {
+        auto syn = std::make_shared<SynResult>();
+        *syn = extractor.extract_syn(abs_path);
+        syn->tstree.reset();
+        const std::string mod = extractor.module_name(abs_path);
+        const bool pkg =
+            std::filesystem::path(file->path).filename() == "__init__.py";
+        auto resolver = std::make_shared<SemanticResolver>(
+            graph, *syn, file->id, mod, pkg, shared_state->module_files,
+            repo_root, shared_state);
+        const SemanticResolver *ptr = resolver.get();
+        shared_state->target_synres.emplace(file->path, syn);
+        shared_state->target_resolvers.emplace(file->path, std::move(resolver));
+        ptr->infer_types();
+        return ptr;
+      }
+
       auto syn = std::make_unique<SynResult>();
       *syn = extractor.extract_syn(abs_path);
-
       auto resolver = std::make_unique<SemanticResolver>(
           graph, *syn, file->id, extractor.module_name(abs_path),
           std::filesystem::path(file->path).filename() == "__init__.py",
-          module_files, repo_root);
+          module_files, repo_root, shared_state);
       const SemanticResolver *ptr = resolver.get();
       target_synres_cache.emplace(file->path, std::move(syn));
       target_resolvers.emplace(file->path, std::move(resolver));
@@ -1596,6 +1627,16 @@ struct SemanticResolver {
 
 } // namespace
 
+void PythonTSExtractor::begin_semantic_pass() {
+  if (!shared_state_)
+    return;
+
+  shared_state_->module_files.clear();
+  shared_state_->module_files_built = false;
+  shared_state_->target_synres.clear();
+  shared_state_->target_resolvers.clear();
+}
+
 SemaResult
 PythonTSExtractor::extract_sema(const Graph &graph,
                                 const std::filesystem::path &abs_path,
@@ -1615,40 +1656,45 @@ PythonTSExtractor::extract_sema(const Graph &graph,
   if (file_id == kInvalidNodeId)
     return SemaResult{};
 
-  std::unordered_map<std::string, NodeId> module_files;
+  if (!shared_state_)
+    shared_state_ = std::make_shared<PythonSemanticSharedState>();
 
-  for (const FileRecord &file : graph.files) {
-    NodeId file_node = kInvalidNodeId;
+  if (!shared_state_->module_files_built) {
+    for (const FileRecord &file : graph.files) {
+      NodeId file_node = kInvalidNodeId;
 
-    for (NodeId id : graph.find_exact(file.path)) {
-      const Node *node = graph.node(id);
+      for (NodeId id : graph.find_exact(file.path)) {
+        const Node *node = graph.node(id);
 
-      if (node && node->kind == NodeKind::File) {
-        file_node = id;
-        break;
+        if (node && node->kind == NodeKind::File) {
+          file_node = id;
+          break;
+        }
       }
+
+      if (file_node == kInvalidNodeId) {
+        const Node *node = graph.node(file.id);
+
+        if (node && node->kind == NodeKind::File)
+          file_node = file.id;
+      }
+
+      if (file_node == kInvalidNodeId)
+        continue;
+
+      const std::string name = module_name(repo_root() / file.path);
+
+      if (!name.empty())
+        shared_state_->module_files.emplace(name, file_node);
     }
 
-    if (file_node == kInvalidNodeId) {
-      const Node *node = graph.node(file.id);
-
-      if (node && node->kind == NodeKind::File)
-        file_node = file.id;
-    }
-
-    if (file_node == kInvalidNodeId)
-      continue;
-
-    const std::string name = module_name(repo_root() / file.path);
-
-    if (!name.empty())
-      module_files.emplace(name, file_node);
+    shared_state_->module_files_built = true;
   }
 
-  const SemanticResolver resolver(graph, synres, file_id, module_name(abs_path),
-                                  abs_path.filename() ==
-                                      std::filesystem::path("__init__.py"),
-                                  module_files, repo_root());
+  const SemanticResolver resolver(
+      graph, synres, file_id, module_name(abs_path),
+      abs_path.filename() == std::filesystem::path("__init__.py"),
+      shared_state_->module_files, repo_root(), shared_state_.get());
 
   return resolver.resolve();
 }

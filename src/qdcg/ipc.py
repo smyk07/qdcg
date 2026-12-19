@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import time
@@ -104,11 +105,91 @@ class IPC:
         if endpoint is not None:
             try:
                 return self._send(endpoint, op, params)
+            except TimeoutError as exc:
+                self._terminate_endpoint(endpoint)
+                raise TimeoutError(self._timeout_message(exc)) from exc
             except (OSError, ValueError, KeyError, json.JSONDecodeError):
                 pass
 
         endpoint = self._start()
-        return self._send(endpoint, op, params)
+
+        try:
+            return self._send(endpoint, op, params)
+        except TimeoutError as exc:
+            self._terminate_endpoint(endpoint)
+            raise TimeoutError(self._timeout_message(exc)) from exc
+
+    def _timeout_message(self, exc: BaseException) -> str:
+        return (
+            f"worker did not respond within {self.request_timeout:.1f}s; "
+            f"stopped worker ({exc})"
+        ).strip()
+
+    def _terminate_endpoint(self, endpoint: dict[str, Any]) -> None:
+        pid = endpoint.get("pid")
+
+        if isinstance(pid, int) and pid > 0 and pid != os.getpid():
+            self._terminate_pid(pid)
+
+        self._endpoint_file.unlink(missing_ok=True)
+
+    def _terminate_pid(self, pid: int) -> None:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
+
+        if os.name == "nt":
+            return
+
+        deadline = time.monotonic() + 1.0
+
+        while time.monotonic() < deadline:
+            try:
+                reaped, _ = os.waitpid(pid, os.WNOHANG)
+
+                if reaped == pid:
+                    return
+            except ChildProcessError:
+                pass
+            except OSError:
+                pass
+
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return
+
+            time.sleep(0.05)
+
+        kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+        try:
+            os.kill(pid, kill_signal)
+        except OSError:
+            pass
+
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+
+    def _terminate_process(self, process: subprocess.Popen[Any]) -> None:
+        if process.poll() is not None:
+            return
+
+        try:
+            process.terminate()
+            process.wait(timeout=1.0)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+        try:
+            process.kill()
+            process.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def shutdown(self) -> dict[str, Any]:
         return self.request("shutdown")
@@ -175,7 +256,7 @@ class IPC:
             response.get("results", {}).get("pong")
         )
 
-    def _spawn(self) -> int:
+    def _spawn(self) -> subprocess.Popen[Any]:
         if not self.worker_bin.exists():
             raise FileNotFoundError(
                 f"worker binary not found: {self.worker_bin}\n"
@@ -209,10 +290,7 @@ class IPC:
             else:
                 kwargs["start_new_session"] = True
 
-            process = subprocess.Popen(command, **kwargs)
-
-            process.returncode = 0
-            return process.pid
+            return subprocess.Popen(command, **kwargs)
 
     def _start(self) -> dict[str, Any]:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -222,20 +300,27 @@ class IPC:
             if endpoint is not None and self._is_alive(endpoint):
                 return endpoint
 
-            self._endpoint_file.unlink(missing_ok=True)
+            if endpoint is not None:
+                self._terminate_endpoint(endpoint)
+            else:
+                self._endpoint_file.unlink(missing_ok=True)
 
-            pid = self._spawn()
+            process = self._spawn()
             deadline = time.monotonic() + self.start_timeout
 
             while time.monotonic() < deadline:
                 endpoint = self._read_endpoint()
 
                 if endpoint is not None and self._is_alive(endpoint):
+                    process.returncode = 0
                     return endpoint
 
                 time.sleep(0.05)
 
+            self._terminate_process(process)
+            self._endpoint_file.unlink(missing_ok=True)
+
             raise TimeoutError(
-                f"worker pid {pid} did not become ready within "
+                f"worker pid {process.pid} did not become ready within "
                 f"{self.start_timeout:.1f}s; see {self._log_file}"
             )

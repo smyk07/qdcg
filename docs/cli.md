@@ -100,7 +100,7 @@ qdcg status --repo /path/to/repo
 qdcg shutdown --repo /path/to/repo
 ```
 
-`qdcg` starts a worker automatically when needed. The worker loads the latest snapshot at startup (or starts with an empty graph if none exists), is persistent per repository, may outlive a single CLI invocation, and exits after the configured idle timeout or on `shutdown`.
+`qdcg` starts a worker automatically when needed. The worker loads the latest snapshot at startup (or starts with an empty graph if none exists), is persistent per repository, may outlive a single CLI invocation, and exits after the configured idle timeout or on `shutdown`. If a new worker fails to become ready within `--start-timeout`, or a request gets no response within `--request-timeout`, `qdcg` stops that worker process and removes its endpoint file so it cannot remain as a stale background process.
 
 ## Common options
 

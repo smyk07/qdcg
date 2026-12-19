@@ -3,10 +3,14 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from qdcg.ipc import IPC
 
@@ -230,3 +234,143 @@ class IPCTest(unittest.TestCase):
         self.assertTrue(endpoint_file.exists())
 
         self._wait_removed(endpoint_file, timeout=10.0)
+
+    def test_index_handles_cyclic_python_imports(self) -> None:
+        project = self.project("cyclic-python")
+        (project / "a.py").write_text(
+            "from b import Helper\n\n"
+            "class Base:\n"
+            "    def __init__(self):\n"
+            "        self.helper = Helper()\n\n"
+            "    def run(self):\n"
+            "        return self.helper.work()\n",
+            encoding="utf-8",
+        )
+        (project / "b.py").write_text(
+            "from a import Base\n\n"
+            "class Helper:\n"
+            "    def work(self):\n"
+            "        return 1\n\n"
+            "def build():\n"
+            "    base = Base()\n"
+            "    return base.run()\n",
+            encoding="utf-8",
+        )
+        client = self.client(project)
+
+        indexed = client.request("index")
+        self.assertTrue(indexed["status"])
+
+        callers = client.request(
+            "query", qop="find_callers", symbol="b.Helper.work", context=0
+        )
+        self.assertTrue(callers["status"])
+        self.assertEqual(
+            [node["qualified_name"] for node in callers["results"]["nodes"]],
+            ["a.Base.run"],
+        )
+
+    def test_start_timeout_terminates_spawned_worker(self) -> None:
+        project = self.project("start-timeout")
+        client = self.client(project)
+        client.start_timeout = 0.0
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
+        )
+        self.addCleanup(self._ensure_process_exited, process)
+
+        with patch.object(client, "_spawn", return_value=process):
+            with self.assertRaises(TimeoutError):
+                client.request("ping")
+
+        self.assertIsNotNone(process.poll())
+        self.assertFalse((project / ".qdcg" / "worker.json").exists())
+
+    def test_request_timeout_stops_worker(self) -> None:
+        project = self.project("request-timeout")
+        client = self.client(project)
+
+        self.assertTrue(client.request("ping")["status"])
+        old_pid = self._endpoint(project)["pid"]
+
+        with patch.object(client, "_send", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(TimeoutError):
+                client.request("ping")
+
+        self.assertFalse((project / ".qdcg" / "worker.json").exists())
+        self._wait_process_gone(old_pid)
+
+    def test_stale_endpoint_process_is_terminated_before_replacement(self) -> None:
+        project = self.project("stale-process")
+        old_process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
+        )
+        self.addCleanup(self._ensure_process_exited, old_process)
+
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+
+        state = project / ".qdcg"
+        state.mkdir()
+        (state / "worker.json").write_text(
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "pid": old_process.pid,
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "token": "stale",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        client = self.client(project)
+        response = client.request("ping")
+
+        self.assertTrue(response["status"])
+        self.assertNotEqual(self._endpoint(project)["pid"], old_process.pid)
+        self._wait_process_gone(old_process.pid, process=old_process)
+
+    def _ensure_process_exited(self, process: subprocess.Popen) -> None:
+        if process.poll() is None:
+            process.kill()
+        try:
+            process.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def _wait_process_gone(
+        self, pid: int, timeout: float = 5.0, process: subprocess.Popen | None = None
+    ) -> None:
+        deadline = time.monotonic() + timeout
+
+        while time.monotonic() < deadline:
+            if process is not None and process.poll() is not None:
+                return
+
+            if process is None and os.name != "nt":
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    pass
+                except OSError:
+                    pass
+
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    return
+
+            time.sleep(0.05)
+
+        if process is None and os.name != "nt":
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return
+            self.fail(f"process {pid} is still running")
+        elif process is not None:
+            self.assertIsNotNone(process.poll(), f"process {pid} is still running")
