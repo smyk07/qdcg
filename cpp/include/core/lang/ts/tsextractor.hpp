@@ -16,10 +16,42 @@ struct LocalEdge {
   EdgeKind kind;
 };
 
+enum class RawContainerKind : std::uint8_t {
+  None = 0,
+  Array,
+  Object,
+  Map,
+  Set,
+};
+
+struct RawContainerLiteral;
+
 struct RawCallArgumentProperty {
   std::string name;
   std::string target;
   bool is_call = false;
+  bool is_new = false;
+  std::shared_ptr<RawContainerLiteral> container{};
+};
+
+struct RawContainerLiteral {
+  RawContainerKind kind = RawContainerKind::None;
+  std::string element_target;
+  bool element_is_call = false;
+  bool element_is_new = false;
+  std::string spread_source = {};
+  std::vector<RawCallArgumentProperty> properties{};
+};
+
+struct RawExpressionStep {
+  enum class Kind : std::uint8_t {
+    Base = 0,
+    Member,
+    Call,
+  };
+
+  Kind kind = Kind::Base;
+  std::string name;
   bool is_new = false;
 };
 
@@ -29,6 +61,9 @@ struct RawCallArgument {
   bool is_new = false;
   std::vector<RawCallArgumentProperty> properties{};
   std::string keyword = {};
+  RawContainerLiteral container = {};
+  bool is_spread = false;
+  std::vector<RawExpressionStep> chain{};
 };
 
 struct RawRef {
@@ -38,6 +73,7 @@ struct RawRef {
   EdgeLocation location{};
   std::string default_snippet = "";
   std::vector<RawCallArgument> call_arguments{};
+  std::vector<RawExpressionStep> chain{};
 };
 
 struct RawImport {
@@ -55,6 +91,8 @@ struct RawImport {
 
 struct RawBinding {
   NodeId scope_local = kInvalidNodeId;
+  std::uint64_t scope_start_line = 0;
+  std::uint64_t scope_end_line = 0;
   NodeId node_local = kInvalidNodeId;
   std::string name;
   std::string target;
@@ -62,6 +100,13 @@ struct RawBinding {
   bool is_new = false;
   EdgeLocation location{};
   std::string default_snippet = "";
+  RawContainerLiteral container{};
+  std::string destructure_source = {};
+  std::string destructure_property = {};
+  std::int32_t destructure_index = -1;
+  bool destructure_rest = false;
+  bool loop_element = false;
+  std::vector<RawExpressionStep> chain{};
 };
 
 struct RawReturnType {
@@ -70,6 +115,8 @@ struct RawReturnType {
   bool is_call = false;
   bool is_new = false;
   bool is_annotation = false;
+  RawContainerLiteral container = {};
+  std::vector<RawExpressionStep> chain{};
 };
 
 struct RawPropertyAssignment {
@@ -79,6 +126,8 @@ struct RawPropertyAssignment {
   std::string target;
   bool is_call = false;
   bool is_new = false;
+  RawContainerLiteral container = {};
+  std::vector<RawExpressionStep> chain{};
 };
 
 struct RawParameterBinding {
@@ -88,6 +137,7 @@ struct RawParameterBinding {
   std::string property = {};
   std::string name = {};
   std::string type_target = {};
+  bool is_rest = false;
 };
 
 struct SynResult {
@@ -146,6 +196,8 @@ public:
   virtual SemaResult extract_sema(const Graph &graph,
                                   const std::filesystem::path &abs_path,
                                   const SynResult &synres) = 0;
+
+  virtual void begin_semantic_pass() {}
 
 protected:
   const std::filesystem::path &repo_root() const { return repo_root_; }

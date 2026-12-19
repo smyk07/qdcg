@@ -1580,3 +1580,346 @@ exports.caller = function () {
   CHECK_FALSE(
       has_edge(renamed.graph, "b.caller", "a.renamed", EdgeKind::Calls));
 }
+
+TEST_CASE(
+    "JavaScript chained call receivers resolve through intermediate calls") {
+  TempRepo repo("chained-calls");
+  repo.write("chain.js", R"(class Inner {
+  hit() {}
+}
+class Builder {
+  build() { return new Inner(); }
+  static create() { return new Builder(); }
+}
+function getBuilder() { return Builder.create(); }
+function chainedReturn() { return getBuilder().build(); }
+function run() {
+  chainedReturn().hit();
+  const x = getBuilder().build();
+  x.hit();
+  function takes(v) { v.hit(); }
+  takes(getBuilder().build());
+}
+class Holder {
+  constructor() { this.inner = getBuilder().build(); }
+  go() { this.inner.hit(); }
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  const Graph &g = update.graph;
+
+  CHECK(has_edge(g, "chain.run", "chain.Inner.hit", EdgeKind::Calls));
+  CHECK(has_edge(g, "chain.run.takes", "chain.Inner.hit", EdgeKind::Calls));
+  CHECK(has_edge(g, "chain.Holder.go", "chain.Inner.hit", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript container and element inference covers common flows") {
+  TempRepo repo("containers");
+  repo.write("containers.js", R"(class Item {
+  render() {}
+}
+function arrays() {
+  const items = [new Item()];
+  items[0].render();
+  for (const item of items) item.render();
+  const [first, ...rest] = items;
+  first.render();
+  rest[0].render();
+  const copy = [...items];
+  copy[0].render();
+  const built = [];
+  built.push(new Item());
+  built[0].render();
+}
+function objects() {
+  const cfg = { item: new Item() };
+  cfg.item.render();
+  const { item: picked } = cfg;
+  picked.render();
+  const copy = { ...cfg };
+  copy.item.render();
+}
+function maps() {
+  const map = new Map([['a', new Item()]]);
+  map.get('a').render();
+  const got = map.get('a');
+  got.render();
+  for (const [k, v] of map) v.render();
+  const built = new Map();
+  built.set('x', new Item());
+  built.get('x').render();
+  const set = new Set([new Item()]);
+  for (const v of set) v.render();
+}
+function paramArray(items) {
+  items[0].render();
+  for (const item of items) item.render();
+}
+function callParamArray() { paramArray([new Item()]); }
+function paramObject({ items }) {
+  for (const item of items) item.render();
+}
+function callParamObject() { paramObject({ items: [new Item()] }); }
+function restParam(...items) {
+  items[0].render();
+}
+function callRest() { restParam(new Item(), new Item()); }
+function spreadCall(items) {
+  paramArray(...items);
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  const Graph &g = update.graph;
+
+  for (std::string_view caller :
+       {"containers.arrays", "containers.objects", "containers.maps",
+        "containers.paramArray", "containers.paramObject",
+        "containers.restParam"}) {
+    CHECK(has_edge(g, caller, "containers.Item.render", EdgeKind::Calls));
+  }
+}
+
+TEST_CASE("JavaScript cross-file parameter propagation is order independent") {
+  TempRepo repo("cross-file-params");
+  repo.write("a_callee.js", R"(export class Item {
+  render() {}
+}
+export function use(item) {
+  item.render();
+}
+export function pass(item) {
+  use(item);
+}
+)");
+  repo.write("z_caller.js", R"(import { Item, pass } from './a_callee.js';
+export function run() {
+  pass(new Item());
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  const Graph &g = update.graph;
+
+  CHECK(has_edge(g, "z_caller.run", "a_callee.pass", EdgeKind::Calls));
+  CHECK(has_edge(g, "a_callee.pass", "a_callee.use", EdgeKind::Calls));
+  CHECK(has_edge(g, "a_callee.use", "a_callee.Item.render", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript decorators and static syntax edge cases") {
+  TempRepo repo("decorators-static");
+  repo.write("other.js", R"(export class Tool {
+  run() {}
+}
+export function make() {
+  return new Tool();
+}
+)");
+  repo.write("main.js", R"(import { Tool, make } from './other.js';
+export * as api from './other.js';
+
+@classDec({ a: 1 })
+class Decorated {
+  @methodDec
+  ['computed']() {}
+  @fieldDec
+  value = 1;
+}
+
+class StaticBlock {
+  static { helper(); }
+}
+function helper() {}
+
+function useStatic() {
+  helper();
+  const d = new Decorated();
+  d['computed']();
+}
+)");
+  repo.write("reexport.js", R"(import { api } from './main.js';
+export function useNamespace() {
+  api.make().run();
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  const Graph &g = update.graph;
+
+  const Node *cls = find_node(g, "main.Decorated");
+  REQUIRE(cls != nullptr);
+  REQUIRE(cls->decorators.size() == 1);
+  CHECK(cls->decorators[0].name == "classDec");
+  CHECK(cls->decorators[0].args == "{ a: 1 }");
+
+  const Node *method = find_node(g, "main.Decorated.computed");
+  REQUIRE(method != nullptr);
+  REQUIRE(method->decorators.size() == 1);
+  CHECK(method->decorators[0].name == "methodDec");
+
+  const Node *field = find_node(g, "main.Decorated.value");
+  REQUIRE(field != nullptr);
+  REQUIRE(field->decorators.size() == 1);
+  CHECK(field->decorators[0].name == "fieldDec");
+
+  QueryEngine q(g);
+  auto decorated = q.exec_query(QueryRequest{
+      .op = "find_decorated", .symbol = "^(classDec|methodDec|fieldDec)$"});
+  CHECK(decorated["results"]["nodes"].size() == 3);
+
+  CHECK(has_edge(g, "main.StaticBlock", "main.helper", EdgeKind::Calls));
+  CHECK(has_edge(g, "main.useStatic", "main.Decorated.computed",
+                 EdgeKind::Calls));
+  CHECK(has_edge(g, "main.useStatic", "main.helper", EdgeKind::Calls));
+  CHECK(
+      has_edge(g, "reexport.useNamespace", "other.Tool.run", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript block scoping, reassignment and hoisting") {
+  TempRepo repo("scope");
+  repo.write("scope.js", R"(class A {
+  run() {}
+}
+class B {
+  run() {}
+}
+function shadow() {
+  const x = new A();
+  {
+    const x = new B();
+    x.run();
+  }
+  x.run();
+}
+function reassign() {
+  let y = new A();
+  y = new B();
+  y.run();
+}
+function varShadow() {
+  const z = new A();
+  if (true) {
+    var z = new B();
+  }
+  z.run();
+}
+function hoisted() {
+  target();
+  function target() {}
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  const Graph &g = update.graph;
+
+  CHECK(has_edge(g, "scope.shadow", "scope.A.run", EdgeKind::Calls));
+  CHECK(has_edge(g, "scope.shadow", "scope.B.run", EdgeKind::Calls));
+  CHECK(has_edge(g, "scope.reassign", "scope.B.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(g, "scope.reassign", "scope.A.run", EdgeKind::Calls));
+  CHECK(has_edge(g, "scope.varShadow", "scope.B.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(g, "scope.varShadow", "scope.A.run", EdgeKind::Calls));
+  CHECK(has_edge(g, "scope.hoisted", "scope.hoisted.target", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript resolves path aliases, package imports and packages") {
+  TempRepo repo("modules");
+  repo.write("package.json", R"({
+  "name": "rootapp",
+  "workspaces": ["packages/*"],
+  "imports": {
+    "#util": "./src/lib/util.js"
+  }
+})");
+  repo.write("tsconfig.json", R"({
+  // alias configuration
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  }
+})");
+  repo.write("src/lib/util.js", R"(export class Helper {
+  help() {}
+}
+export function makeHelper() { return new Helper(); }
+)");
+  repo.write("packages/mylib/package.json", R"({
+  "name": "mylib",
+  "exports": {
+    ".": "./src/index.js",
+    "./utils": "./src/utils.js"
+  }
+})");
+  repo.write("packages/mylib/src/index.js",
+             R"(export function packageMain(x) { x.help(); }
+)");
+  repo.write("packages/mylib/src/utils.js", R"(export class Tool {
+  run() {}
+}
+export function makeTool() { return new Tool(); }
+)");
+  repo.write("node_modules/pkg/package.json", R"({
+  "name": "pkg",
+  "exports": {
+    ".": "./dist/index.js",
+    "./feature": "./dist/feature.js"
+  }
+})");
+  repo.write("node_modules/pkg/dist/index.js", R"(export class Pkg {
+  go() {}
+}
+)");
+  repo.write("node_modules/pkg/dist/feature.js", R"(export class Remote {
+  act() {}
+}
+export function makeRemote() { return new Remote(); }
+)");
+  repo.write("app.js", R"(import { makeHelper } from '@/lib/util';
+import { makeTool } from 'mylib/utils';
+import { packageMain } from 'mylib';
+import { Helper, makeHelper as mh } from '#util';
+import { Pkg } from 'pkg';
+import { makeRemote } from 'pkg/feature';
+
+export function run() {
+  makeHelper().help();
+  makeTool().run();
+  packageMain(makeHelper());
+  mh().help();
+  new Pkg().go();
+  makeRemote().act();
+}
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  const Graph &g = update.graph;
+
+  CHECK(has_edge(g, "app.run", "src.lib.util.Helper.help", EdgeKind::Calls));
+  CHECK(has_edge(g, "app.run", "packages.mylib.src.utils.Tool.run",
+                 EdgeKind::Calls));
+  CHECK(has_edge(g, "packages.mylib.src.index.packageMain",
+                 "src.lib.util.Helper.help", EdgeKind::Calls));
+  CHECK(has_edge(g, "app.run", "node_modules.pkg.dist.index.Pkg.go",
+                 EdgeKind::Calls));
+  CHECK(has_edge(g, "app.run", "node_modules.pkg.dist.feature.Remote.act",
+                 EdgeKind::Calls));
+  CHECK(has_edge(g, "app.js", "src/lib/util.js", EdgeKind::Imports));
+  CHECK(
+      has_edge(g, "app.js", "packages/mylib/src/utils.js", EdgeKind::Imports));
+  CHECK(has_edge(g, "app.js", "node_modules/pkg/dist/index.js",
+                 EdgeKind::Imports));
+}

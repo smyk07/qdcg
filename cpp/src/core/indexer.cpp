@@ -18,9 +18,11 @@
 #include <exception>
 #include <format>
 #include <fstream>
+#include <queue>
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace qdcg::core {
@@ -80,8 +82,8 @@ std::uint64_t count_lines(const std::filesystem::path &path) {
 
 bool should_skip(const std::string &rel) {
   static constexpr std::string_view dirs[] = {
-      ".qdcg/", "__pycache__/",  ".git/", ".venv/", "venv/", "env/",
-      ".env/",  "node_modules/", ".tox/", "build/", "dist/",
+      ".qdcg/", "__pycache__/", ".git/", ".venv/", "venv/",
+      "env/",   ".env/",        ".tox/", "build/",
   };
 
   for (auto d : dirs) {
@@ -93,6 +95,114 @@ bool should_skip(const std::string &rel) {
   }
 
   return false;
+}
+
+std::vector<std::size_t> semantic_order(
+    const std::vector<std::string> &paths,
+    const std::vector<const std::vector<lang::ts::RawImport> *> &imports,
+    const std::vector<std::string> &errors,
+    const std::vector<std::uint8_t> &resolve_semantics) {
+  namespace fs = std::filesystem;
+
+  const std::size_t n = paths.size();
+  std::unordered_map<std::string, std::size_t> index_by_path;
+
+  for (std::size_t i = 0; i < n; ++i)
+    index_by_path.emplace(paths[i], i);
+
+  std::vector<std::vector<std::size_t>> deps(n);
+  std::vector<std::size_t> indegree(n, 0);
+
+  for (std::size_t i = 0; i < n; ++i) {
+    if (!resolve_semantics[i] || !errors[i].empty() || !imports[i])
+      continue;
+
+    std::unordered_set<std::size_t> targets;
+    const fs::path base = fs::path(paths[i]).parent_path();
+
+    for (const auto &import : *imports[i]) {
+      if (import.module.empty() || import.module.front() != '.')
+        continue;
+
+      const fs::path joined =
+          (base / fs::path(import.module)).lexically_normal();
+      std::string normalized = joined.generic_string();
+
+      if (normalized == ".")
+        normalized.clear();
+
+      if (normalized == ".." || normalized.starts_with("../"))
+        continue;
+
+      std::vector<std::string> candidates;
+      candidates.push_back(normalized);
+
+      if (!normalized.ends_with(".js") && !normalized.ends_with(".jsx")) {
+        candidates.push_back(normalized + ".js");
+        candidates.push_back(normalized + ".jsx");
+        candidates.push_back(normalized + "/index.js");
+        candidates.push_back(normalized + "/index.jsx");
+      }
+
+      for (const std::string &candidate : candidates) {
+        auto it = index_by_path.find(candidate);
+
+        if (it != index_by_path.end() && it->second != i &&
+            resolve_semantics[it->second] && errors[it->second].empty()) {
+          targets.insert(it->second);
+          break;
+        }
+      }
+    }
+
+    for (std::size_t target : targets) {
+      deps[i].push_back(target);
+      ++indegree[target];
+    }
+  }
+
+  std::priority_queue<std::size_t, std::vector<std::size_t>,
+                      std::greater<std::size_t>>
+      ready;
+
+  for (std::size_t i = 0; i < n; ++i) {
+    if (resolve_semantics[i] && errors[i].empty() && indegree[i] == 0)
+      ready.push(i);
+  }
+
+  std::vector<std::size_t> order;
+  std::vector<std::uint8_t> seen(n, 0);
+  order.reserve(n);
+
+  while (!ready.empty()) {
+    const std::size_t i = ready.top();
+    ready.pop();
+
+    if (seen[i])
+      continue;
+
+    seen[i] = 1;
+    order.push_back(i);
+
+    for (std::size_t target : deps[i]) {
+      if (indegree[target] > 0 && --indegree[target] == 0 && !seen[target])
+        ready.push(target);
+    }
+  }
+
+  for (std::size_t i = 0; i < n; ++i) {
+    if (resolve_semantics[i] && errors[i].empty() && !seen[i])
+      order.push_back(i);
+  }
+
+  return order;
+}
+
+void begin_semantic_passes(const std::filesystem::path &repo) {
+  for (const Lang language : {Lang::Python, Lang::JavaScript}) {
+    if (auto extractor = lang::ts::make_extractor(language, repo))
+      extractor->begin_semantic_pass();
+  }
 }
 
 std::vector<std::filesystem::path>
@@ -231,7 +341,28 @@ Graph build_graph_from_repo(const std::filesystem::path &repo,
 
   g.build_indexes();
 
+  std::vector<std::uint8_t> all_semantics(files.size(), 0);
+
   for (std::size_t i = 0; i < files.size(); ++i) {
+    if (per_file_errors[i].empty())
+      all_semantics[i] = 1;
+  }
+
+  std::vector<std::string> semantic_paths;
+  semantic_paths.reserve(files.size());
+  std::vector<const std::vector<lang::ts::RawImport> *> semantic_imports;
+  semantic_imports.reserve(files.size());
+
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    semantic_paths.push_back(fs::relative(files[i], repo).generic_string());
+    semantic_imports.push_back(&per_file_syn[i].imports);
+  }
+
+  const auto semantics = semantic_order(semantic_paths, semantic_imports,
+                                        per_file_errors, all_semantics);
+  begin_semantic_passes(repo);
+
+  for (std::size_t i : semantics) {
     if (!per_file_errors[i].empty())
       continue;
 
@@ -894,7 +1025,21 @@ IndexUpdate build_incremental(const IndexOptions &opts) {
 
   new_graph.build_indexes();
 
-  for (std::size_t i = 0; i < scan.paths.size(); ++i) {
+  std::vector<std::string> sema_paths;
+  sema_paths.reserve(scan.records.size());
+  std::vector<const std::vector<lang::ts::RawImport> *> sema_imports;
+  sema_imports.reserve(scan.records.size());
+
+  for (std::size_t i = 0; i < scan.records.size(); ++i) {
+    sema_paths.push_back(scan.records[i].path);
+    sema_imports.push_back(&extracted.syn[i].imports);
+  }
+
+  const auto sema_order = semantic_order(sema_paths, sema_imports,
+                                         extracted.errors, resolve_semantics);
+  begin_semantic_passes(opts.repo);
+
+  for (std::size_t i : sema_order) {
     if (!resolve_semantics[i] || !extracted.errors[i].empty())
       continue;
 
