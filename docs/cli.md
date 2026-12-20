@@ -63,7 +63,7 @@ See [Query reference](queries.md) for every operation.
 - dotted field access: `nodes`, `nodes[].qualified_name`, `edges[].line`
 - array traversal with `[]`: `[].qualified_name`
 - shorthand object projection: `nodes[].{file,line,name,qualified_name}`, `{nodes,edges}`
-- keyed nested projection: `{nodes: nodes[].{file,line,depth}, edges: edges[].{src,dst,kind,line}}`
+- keyed nested projection: `{nodes: nodes[].{id,file,line,depth}, edges: edges[].{src,dst,kind,line}}`
 - optional bracketed grouping in keyed values: `{imports: [imports[].{file,import_lines}]}` (equivalent to `{imports: imports[].{file,import_lines}}`)
 - top-level array projection: `[].{file,line,qualified_name}`
 
@@ -74,13 +74,13 @@ qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_nam
 qdcg query find_refs pkg.mod.func \
   --filter '[].{file,references: [references[].{line,kind,snippet}]}'
 qdcg query find_dependents pkg.mod.func -c 2 \
-  --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
+  --filter '{nodes: nodes[].{id,qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
 qdcg query file_summary src/requests/sessions.py \
   --filter '{file,name,imports: [imports[].{file,import_lines}], symbols: [symbols[].{name,qualified_name,line,end_line}]}'
 qdcg query find_def pkg.mod.func --filter '[].{file,line,qualified_name}'
 ```
 
-Shorthand projection entries omit fields absent from the object. Keyed entries evaluate their nested selector against the current object and error if a requested path is missing. Missing path components, invalid filter syntax, or applying `nodes` to a non-object payload print an error and exit nonzero. Filtering happens in the Python CLI; it is not sent to the worker and does not change query/index behavior. With no `--filter`, output is unchanged raw JSON.
+Projections keep only the fields listed in the expression; shorthand entries omit fields absent from the object. When filtering `nodes` and `edges` together, keep `id` on `nodes` so edge `src`/`dst` node IDs remain interpretable. Keyed entries evaluate their nested selector against the current object and error if a requested path is missing. Missing path components, invalid filter syntax, or applying `nodes` to a non-object payload print an error and exit nonzero. Filtering happens in the Python CLI; it is not sent to the worker and does not change query/index behavior. With no `--filter`, output is unchanged raw JSON.
 
 ## `qdcg --install-skill`
 

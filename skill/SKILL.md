@@ -33,14 +33,14 @@ qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
   - `tests/test_requests.py` + `test_name` → `tests.test_requests.test_name`
   - JS/JSX: `src/components/Button.jsx` + `Button` → `src.components.Button.Button`; module names omit extension (`src.app` → `src/app.js`).
 - `-c` / `--context`: snippet lines for `find_def`/`find_refs`/`symbol_context`/`find_enclosing_symbol` (`-1` off, `0` stored snippet, `>0` expand); depth for `call_graph`/`find_dependents`/`impact_analysis` (`0` → 3); top N for `find_most_called` (`0` → 10).
-- `--filter EXPR` filters `results` client-side; envelope/errors preserved. Syntax: fields, `[]`, projections `{a,b}`, and keyed/nested entries `{nodes: nodes[].{file,line}, edges: edges[].{src,dst,kind,line}}` (optional `[selector]` grouping allowed in keyed values). Array-root results (`find_def`, `find_refs`) start with `[]`; object-root results (`nodes`, `nodes+edges`, `file_summary`, `symbol_context`) select fields first (`nodes[]`, `{...}`). Shorthand entries omit missing fields; keyed missing paths/invalid syntax exit nonzero.
+- `--filter EXPR` filters `results` client-side; envelope/errors preserved. Syntax: fields, `[]`, projections `{a,b}`, and keyed/nested entries `{nodes: nodes[].{id,file,line}, edges: edges[].{src,dst,kind,line}}` (optional `[selector]` grouping allowed in keyed values). Projections keep only listed fields; fields absent from an object are omitted. Array-root results (`find_def`, `find_refs`) start with `[]`; object-root results (`nodes`, `nodes+edges`, `file_summary`, `symbol_context`) select fields first (`nodes[]`, `{...}`). When keeping `edges`, include `id` on `nodes` so numeric `src`/`dst` stay interpretable; keyed missing paths/invalid syntax exit nonzero.
 
 ## Output Filtering
 
 ```bash
 qdcg query find_symbols '^parse' --filter 'nodes[].{file,line,name,qualified_name}'
 qdcg query find_refs pkg.mod.func --filter '[].{file,references: [references[].{line,kind,snippet}]}'
-qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes: nodes[].{qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
+qdcg query find_dependents pkg.mod.func -c 2 --filter '{nodes: nodes[].{id,qualified_name,depth}, edges: edges[].{src,dst,kind,line}}'
 qdcg query impact_analysis pkg.mod.func -c 3 --filter '{targets,summary,direct: direct_dependents[].{qualified_name,file,line},files: affected_files,module_importers}'
 qdcg query file_summary pkg/mod.py --filter '{file,symbols: [symbols[].{name,qualified_name,line,end_line}]}'
 qdcg query find_imports pkg/mod.py --filter 'nodes[].{file,import_lines}'
