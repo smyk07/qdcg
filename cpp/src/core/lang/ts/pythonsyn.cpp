@@ -1216,11 +1216,21 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
 
       if (t == "assignment") {
         TSNode right = child_by_field(n, "right");
+
+        // Chained assignments (a = b = X) bind the outer target to the
+        // innermost right-hand side as well; the nested assignments are still
+        // visited separately by the tree walk.
+        TSNode value = right;
+
+        while (!ts_node_is_null(value) &&
+               ts_node_type(value) == std::string_view("assignment"))
+          value = child_by_field(value, "right");
+
         const TSNode annotation = child_by_field(n, "type");
         bool has_target = false;
 
-        if (!ts_node_is_null(right))
-          has_target = append_binding_fact(n, left, right, source, local_defs,
+        if (!ts_node_is_null(value))
+          has_target = append_binding_fact(n, left, value, source, local_defs,
                                            created, res);
 
         if (!ts_node_is_null(left) &&
@@ -1232,8 +1242,8 @@ PythonTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
             bool is_call = false;
             std::optional<std::string> target;
 
-            if (!ts_node_is_null(right))
-              target = expression_target(right, source, is_call);
+            if (!ts_node_is_null(value))
+              target = expression_target(value, source, is_call);
 
             if ((!target || target->empty()) && !ts_node_is_null(annotation)) {
               target = trimmed_text(annotation, source);

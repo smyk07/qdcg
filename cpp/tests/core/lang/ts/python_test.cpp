@@ -1625,3 +1625,97 @@ def build():
   CHECK(has_edge("b.build", "a.Base.run", EdgeKind::Calls));
   CHECK(has_edge("a.Base.run", "b.Helper.work", EdgeKind::Calls));
 }
+
+TEST_CASE("PythonTSExtractor: parameters shadow outer bindings") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-py-shadow";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto write = [&](std::string_view name, std::string_view content) {
+    std::ofstream(repo / name) << content;
+  };
+
+  write("app.py", R"(class A:
+    def run(self):
+        return 1
+
+class B:
+    def run(self):
+        return 2
+
+x = A()
+
+def use(x):
+    x.run()
+
+def call_use():
+    use(B())
+)");
+
+  IndexOptions opts{repo, repo / ".qdcg", ""};
+  auto update = build_full(opts);
+  std::filesystem::remove_all(repo);
+
+  REQUIRE(update.result.warnings.empty());
+  const Graph &graph = update.graph;
+
+  auto has_edge = [&](std::string_view source, std::string_view target,
+                      EdgeKind kind) {
+    auto src_ids = graph.find_exact(source);
+    auto dst_ids = graph.find_exact(target);
+
+    REQUIRE(src_ids.size() == 1);
+    REQUIRE(dst_ids.size() == 1);
+
+    return std::ranges::any_of(graph.edges, [&](const Edge &edge) {
+      return edge.src == src_ids.front() && edge.dst == dst_ids.front() &&
+             edge.kind == kind;
+    });
+  };
+
+  CHECK(has_edge("app.use", "app.B.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge("app.use", "app.A.run", EdgeKind::Calls));
+}
+
+TEST_CASE("PythonTSExtractor: chained assignment binds all targets") {
+  auto repo = std::filesystem::temp_directory_path() / "qdcg-ts-py-chain";
+  std::filesystem::remove_all(repo);
+  std::filesystem::create_directories(repo);
+
+  auto write = [&](std::string_view name, std::string_view content) {
+    std::ofstream(repo / name) << content;
+  };
+
+  write("app.py", R"(class A:
+    def run(self):
+        return 1
+
+def use():
+    a = b = A()
+    a.run()
+    b.run()
+)");
+
+  IndexOptions opts{repo, repo / ".qdcg", ""};
+  auto update = build_full(opts);
+  std::filesystem::remove_all(repo);
+
+  REQUIRE(update.result.warnings.empty());
+  const Graph &graph = update.graph;
+
+  auto has_edge = [&](std::string_view source, std::string_view target,
+                      EdgeKind kind) {
+    auto src_ids = graph.find_exact(source);
+    auto dst_ids = graph.find_exact(target);
+
+    REQUIRE(src_ids.size() == 1);
+    REQUIRE(dst_ids.size() == 1);
+
+    return std::ranges::any_of(graph.edges, [&](const Edge &edge) {
+      return edge.src == src_ids.front() && edge.dst == dst_ids.front() &&
+             edge.kind == kind;
+    });
+  };
+
+  CHECK(has_edge("app.use", "app.A.run", EdgeKind::Calls));
+}

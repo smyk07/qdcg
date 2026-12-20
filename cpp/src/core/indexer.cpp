@@ -939,6 +939,9 @@ IndexUpdate build_incremental(const IndexOptions &opts) {
   } else {
     affected_paths = changed_paths;
 
+    std::unordered_map<std::string, std::vector<std::string>> outgoing;
+    std::unordered_map<std::string, std::vector<std::string>> incoming;
+
     for (const Edge &edge : old_graph.edges) {
       if (edge.kind == EdgeKind::Contains)
         continue;
@@ -955,9 +958,32 @@ IndexUpdate build_incremental(const IndexOptions &opts) {
       if (!dst_file || !src_file)
         continue;
 
-      if (changed_or_removed_paths.contains(dst_file->path) &&
-          src_file->path != dst_file->path) {
-        affected_paths.insert(src_file->path);
+      if (src_file->path == dst_file->path)
+        continue;
+
+      outgoing[src_file->path].push_back(dst_file->path);
+      incoming[dst_file->path].push_back(src_file->path);
+    }
+
+    std::vector<std::string> work(changed_or_removed_paths.begin(),
+                                  changed_or_removed_paths.end());
+
+    while (!work.empty()) {
+      std::string path = std::move(work.back());
+      work.pop_back();
+
+      if (auto it = incoming.find(path); it != incoming.end()) {
+        for (const std::string &dependent : it->second) {
+          if (affected_paths.insert(dependent).second)
+            work.push_back(dependent);
+        }
+      }
+
+      if (auto it = outgoing.find(path); it != outgoing.end()) {
+        for (const std::string &dependency : it->second) {
+          if (affected_paths.insert(dependency).second)
+            work.push_back(dependency);
+        }
       }
     }
   }

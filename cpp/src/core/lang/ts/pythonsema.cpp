@@ -923,15 +923,6 @@ struct SemanticResolver {
       return resolve_target(target, context_local, predicate, false, false);
     }
 
-    if (const RawBinding *binding = find_binding(target, context_local)) {
-      if (!binding->target.empty()) {
-        if (auto id = resolve_binding_fact_type(binding, predicate, visited))
-          return id;
-
-        return std::nullopt;
-      }
-    }
-
     if (auto param_qname = find_parameter_qname(target, context_local)) {
       if (auto id = resolve_parameter_type(target, context_local)) {
         const Node *node = graph.node(*id);
@@ -940,6 +931,15 @@ struct SemanticResolver {
 
       (void)param_qname;
       return std::nullopt;
+    }
+
+    if (const RawBinding *binding = find_binding(target, context_local)) {
+      if (!binding->target.empty()) {
+        if (auto id = resolve_binding_fact_type(binding, predicate, visited))
+          return id;
+
+        return std::nullopt;
+      }
     }
 
     return resolve_target(target, context_local, predicate, false, false);

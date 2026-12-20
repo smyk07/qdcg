@@ -1508,6 +1508,54 @@ std::pair<std::uint64_t, std::uint64_t> binding_scope_lines(TSNode node) {
   return {0, 0};
 }
 
+std::pair<std::uint64_t, std::uint64_t> binding_scope_bytes(TSNode node) {
+  bool is_var = false;
+
+  if (ts_node_type(node) == std::string_view("variable_declarator")) {
+    TSNode parent = ts_node_parent(node);
+
+    if (!ts_node_is_null(parent) &&
+        ts_node_type(parent) == std::string_view("variable_declaration"))
+      is_var = true;
+  }
+
+  TSNode current = node;
+
+  while (!ts_node_is_null(current)) {
+    const std::string_view type = ts_node_type(current);
+
+    if (type == "statement_block") {
+      if (!is_var)
+        return {ts_node_start_byte(current), ts_node_end_byte(current)};
+
+      const TSNode parent = ts_node_parent(current);
+
+      if (!ts_node_is_null(parent)) {
+        const std::string_view parent_type = ts_node_type(parent);
+
+        if (parent_type == "function_declaration" ||
+            parent_type == "function_expression" ||
+            parent_type == "arrow_function" ||
+            parent_type == "generator_function_declaration" ||
+            parent_type == "generator_function" ||
+            parent_type == "method_definition")
+          return {ts_node_start_byte(current), ts_node_end_byte(current)};
+      }
+    } else if (!is_var &&
+               (type == "for_statement" || type == "for_in_statement" ||
+                type == "switch_body")) {
+      return {ts_node_start_byte(current), ts_node_end_byte(current)};
+    }
+
+    if (type == "program")
+      break;
+
+    current = ts_node_parent(current);
+  }
+
+  return {0, 0};
+}
+
 std::pair<std::uint64_t, std::uint64_t>
 assignment_scope_lines(const SynResult &res, NodeId scope,
                        std::string_view name) {
@@ -1515,6 +1563,18 @@ assignment_scope_lines(const SynResult &res, NodeId scope,
     if (binding.scope_local == scope && binding.name == name &&
         (binding.scope_start_line != 0 || binding.scope_end_line != 0))
       return {binding.scope_start_line, binding.scope_end_line};
+  }
+
+  return {0, 0};
+}
+
+std::pair<std::uint64_t, std::uint64_t>
+assignment_scope_bytes(const SynResult &res, NodeId scope,
+                       std::string_view name) {
+  for (const RawBinding &binding : res.bindings) {
+    if (binding.scope_local == scope && binding.name == name &&
+        (binding.scope_start_byte != 0 || binding.scope_end_byte != 0))
+      return {binding.scope_start_byte, binding.scope_end_byte};
   }
 
   return {0, 0};
@@ -1870,6 +1930,7 @@ void append_inherit_refs(TSNode class_node, NodeId class_local,
       .location = location,
       .default_snippet =
           get_default_snippet(source, location.line, location.line),
+      .byte_offset = ts_node_start_byte(expression),
   });
 }
 
@@ -1901,6 +1962,7 @@ void append_call_ref(TSNode call_or_new, std::string_view source,
       .location = location,
       .default_snippet =
           get_default_snippet(source, location.line, location.line),
+      .byte_offset = ts_node_start_byte(call_or_new),
       .call_arguments = collect_call_arguments(call_or_new, source),
       .chain = std::move(chain),
   });
@@ -2080,6 +2142,7 @@ void append_jsx_refs(TSNode root, std::string_view source,
         .location = location,
         .default_snippet =
             get_default_snippet(source, location.line, location.line),
+        .byte_offset = ts_node_start_byte(name),
     });
 
     return true;
@@ -2149,6 +2212,7 @@ void append_reference_refs(
         .location = location,
         .default_snippet =
             get_default_snippet(source, location.line, location.line),
+        .byte_offset = ts_node_start_byte(n),
     });
 
     return true;
@@ -2394,8 +2458,70 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
       if (!ts_node_is_null(own_name))
         binding_names.insert(ts_node_start_byte(own_name));
 
+      if (type == "arrow_function")
+        res.arrow_functions.push_back(local);
+
+      if (!ts_node_is_null(own_name)) {
+        const std::string self_name = trimmed_text(own_name, source);
+
+        if (!self_name.empty()) {
+          const TSNode body = child_by_field(n, "body");
+          const std::uint64_t self_start = ts_node_is_null(body)
+                                               ? ts_node_start_byte(n)
+                                               : ts_node_start_byte(body);
+          const std::uint64_t self_end = ts_node_is_null(body)
+                                             ? ts_node_end_byte(n)
+                                             : ts_node_end_byte(body);
+          const EdgeLocation self_location = edge_location(n);
+
+          res.bindings.push_back({
+              .scope_local = local,
+              .scope_start_line = node_start_line(n),
+              .scope_end_line = node_end_line(n),
+              .scope_start_byte = self_start,
+              .scope_end_byte = self_end,
+              .node_local = local,
+              .self_local = local,
+              .name = self_name,
+              .target = {},
+              .is_call = false,
+              .is_new = false,
+              .location = self_location,
+              .default_snippet = get_default_snippet(source, self_location.line,
+                                                     self_location.line),
+          });
+        }
+      }
+
       append_parameter_nodes(n, local, qualify(prefix, name), source, res,
                              binding_names);
+
+      if (type == "arrow_function") {
+        const TSNode body = child_by_field(n, "body");
+
+        if (!ts_node_is_null(body) &&
+            ts_node_type(body) != std::string_view("statement_block")) {
+          bool is_call = false;
+          bool is_new = false;
+          auto target = expression_target(body, source, is_call, &is_new);
+          RawContainerLiteral container = parse_container_literal(body, source);
+          std::vector<RawExpressionStep> chain;
+          build_expression_chain(body, source, chain);
+
+          if ((target && !target->empty()) ||
+              container.kind != RawContainerKind::None || !chain.empty()) {
+            res.return_types.push_back({
+                .node_local = local,
+                .target = target ? std::move(*target) : std::string{},
+                .is_call = is_call,
+                .is_new = is_new,
+                .is_annotation = false,
+                .container = std::move(container),
+                .chain = std::move(chain),
+            });
+          }
+        }
+      }
     }
 
     else if (type == "method_definition") {
@@ -2506,6 +2632,8 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
             .scope_local = scope == local ? kInvalidNodeId : scope,
             .scope_start_line = binding_scope_lines(n).first,
             .scope_end_line = binding_scope_lines(n).second,
+            .scope_start_byte = binding_scope_bytes(n).first,
+            .scope_end_byte = binding_scope_bytes(n).second,
             .node_local = local,
             .name = name,
             .target = std::move(*target),
@@ -2645,6 +2773,8 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
               .scope_local = scope,
               .scope_start_line = binding_scope_lines(n).first,
               .scope_end_line = binding_scope_lines(n).second,
+              .scope_start_byte = binding_scope_bytes(n).first,
+              .scope_end_byte = binding_scope_bytes(n).second,
               .node_local = created_ids.front(),
               .name = trimmed_text(target, source),
               .target = target_expr ? std::move(*target_expr) : std::string{},
@@ -2660,8 +2790,10 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
         bool is_call = false;
         bool is_new = false;
         auto source_target = expression_target(value, source, is_call, &is_new);
+        RawContainerLiteral container = parse_container_literal(value, source);
 
-        if (source_target && !source_target->empty()) {
+        if ((source_target && !source_target->empty()) ||
+            container.kind != RawContainerKind::None) {
           std::unordered_map<std::uint32_t, NodeId> created_by_name;
 
           for (std::size_t i = 0; i < names.size() && i < created_ids.size();
@@ -2683,6 +2815,8 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
                 .scope_local = scope,
                 .scope_start_line = binding_scope_lines(n).first,
                 .scope_end_line = binding_scope_lines(n).second,
+                .scope_start_byte = binding_scope_bytes(n).first,
+                .scope_end_byte = binding_scope_bytes(n).second,
                 .node_local = found->second,
                 .name = trimmed_text(entry.name_node, source),
                 .target = {},
@@ -2690,8 +2824,9 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
                 .is_new = is_new,
                 .location = location,
                 .default_snippet = snippet,
-                .container = {},
-                .destructure_source = *source_target,
+                .container = container,
+                .destructure_source =
+                    source_target ? std::move(*source_target) : std::string{},
                 .destructure_property = entry.property,
                 .destructure_index = entry.index,
                 .destructure_rest = entry.rest,
@@ -2741,6 +2876,8 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
             .scope_local = scope,
             .scope_start_line = binding_scope_lines(n).first,
             .scope_end_line = binding_scope_lines(n).second,
+            .scope_start_byte = binding_scope_bytes(n).first,
+            .scope_end_byte = binding_scope_bytes(n).second,
             .node_local = local,
             .name = name,
             .target = {},
@@ -2963,6 +3100,8 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
             .scope_local = scope,
             .scope_start_line = 0,
             .scope_end_line = 0,
+            .scope_start_byte = 0,
+            .scope_end_byte = 0,
             .node_local = kInvalidNodeId,
             .name = trimmed_text(property, source),
             .target = target ? std::move(*target) : std::string{},
@@ -2983,8 +3122,10 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
         bool is_call = false;
         bool is_new = false;
         auto source_target = expression_target(right, source, is_call, &is_new);
+        RawContainerLiteral container = parse_container_literal(right, source);
 
-        if (source_target && !source_target->empty()) {
+        if ((source_target && !source_target->empty()) ||
+            container.kind != RawContainerKind::None) {
           std::vector<DestructureEntry> entries;
           collect_destructure_entries(left, source, entries);
           const EdgeLocation location = edge_location(right);
@@ -3000,10 +3141,13 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
             const NodeId scope =
                 assignment_binding_scope(n, name, local_defs, res);
             const auto scope_lines = assignment_scope_lines(res, scope, name);
+            const auto scope_bytes = assignment_scope_bytes(res, scope, name);
             res.bindings.push_back({
                 .scope_local = scope,
                 .scope_start_line = scope_lines.first,
                 .scope_end_line = scope_lines.second,
+                .scope_start_byte = scope_bytes.first,
+                .scope_end_byte = scope_bytes.second,
                 .node_local = kInvalidNodeId,
                 .name = name,
                 .target = {},
@@ -3011,8 +3155,9 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
                 .is_new = is_new,
                 .location = location,
                 .default_snippet = snippet,
-                .container = {},
-                .destructure_source = *source_target,
+                .container = container,
+                .destructure_source =
+                    source_target ? std::move(*source_target) : std::string{},
                 .destructure_property = entry.property,
                 .destructure_index = entry.index,
                 .destructure_rest = entry.rest,
@@ -3039,10 +3184,13 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
           const NodeId scope =
               assignment_binding_scope(n, name, local_defs, res);
           const auto scope_lines = assignment_scope_lines(res, scope, name);
+          const auto scope_bytes = assignment_scope_bytes(res, scope, name);
           res.bindings.push_back({
               .scope_local = scope,
               .scope_start_line = scope_lines.first,
               .scope_end_line = scope_lines.second,
+              .scope_start_byte = scope_bytes.first,
+              .scope_end_byte = scope_bytes.second,
               .node_local = kInvalidNodeId,
               .name = name,
               .target = target ? std::move(*target) : std::string{},
@@ -3139,8 +3287,59 @@ JavaScriptTSExtractor::extract_syn(const std::filesystem::path &abs_path) {
     else if (type == "catch_clause") {
       const TSNode parameter = child_by_field(n, "parameter");
 
-      if (!ts_node_is_null(parameter))
-        mark_tree_identifiers(parameter, binding_names);
+      if (ts_node_is_null(parameter))
+        return true;
+
+      const std::string prefix = scope_prefix(n, source, module, assigned);
+      const NodeId scope = nearest_local_definition(n, local_defs);
+      const EdgeLocation location = edge_location(parameter);
+      const std::string snippet =
+          get_default_snippet(source, location.line, location.line);
+
+      std::vector<DestructureEntry> entries;
+
+      if (ts_node_type(parameter) == std::string_view("identifier")) {
+        entries.push_back({
+            .name_node = parameter,
+            .property = {},
+            .index = -1,
+            .rest = false,
+        });
+      } else {
+        collect_destructure_entries(parameter, source, entries);
+      }
+
+      for (const DestructureEntry &entry : entries) {
+        const std::string name = trimmed_text(entry.name_node, source);
+
+        if (name.empty())
+          continue;
+
+        binding_names.insert(ts_node_start_byte(entry.name_node));
+        const NodeId local = res.nodes.size();
+        res.nodes.push_back(make_node(parameter, entry.name_node,
+                                      NodeKind::Variable, source, prefix));
+        res.bindings.push_back({
+            .scope_local = scope,
+            .scope_start_line = binding_scope_lines(n).first,
+            .scope_end_line = binding_scope_lines(n).second,
+            .scope_start_byte = binding_scope_bytes(n).first,
+            .scope_end_byte = binding_scope_bytes(n).second,
+            .node_local = local,
+            .name = name,
+            .target = {},
+            .is_call = false,
+            .is_new = false,
+            .location = location,
+            .default_snippet = snippet,
+            .container = {},
+            .destructure_source = {},
+            .destructure_property = entry.property,
+            .destructure_index = entry.index >= 0 ? entry.index : 0,
+            .destructure_rest = entry.rest,
+            .loop_element = false,
+        });
+      }
     }
 
     return true;

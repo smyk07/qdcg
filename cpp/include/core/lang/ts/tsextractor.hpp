@@ -72,6 +72,7 @@ struct RawRef {
   EdgeKind kind;
   EdgeLocation location{};
   std::string default_snippet = "";
+  std::uint64_t byte_offset = 0;
   std::vector<RawCallArgument> call_arguments{};
   std::vector<RawExpressionStep> chain{};
 };
@@ -93,7 +94,10 @@ struct RawBinding {
   NodeId scope_local = kInvalidNodeId;
   std::uint64_t scope_start_line = 0;
   std::uint64_t scope_end_line = 0;
+  std::uint64_t scope_start_byte = 0;
+  std::uint64_t scope_end_byte = 0;
   NodeId node_local = kInvalidNodeId;
+  NodeId self_local = kInvalidNodeId;
   std::string name;
   std::string target;
   bool is_call = false;
@@ -158,6 +162,7 @@ public:
   std::vector<RawReturnType> return_types;
   std::vector<RawPropertyAssignment> property_assignments;
   std::vector<RawParameterBinding> parameter_bindings;
+  std::vector<NodeId> arrow_functions;
 
   std::unique_ptr<TSTree, TSTreeDeleter> tstree;
 };

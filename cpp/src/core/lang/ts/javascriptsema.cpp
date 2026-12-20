@@ -1860,7 +1860,9 @@ struct JavaScriptResolver {
       std::unordered_map<std::string, std::vector<const RawBinding *>>>
       bindings_by_scope;
   mutable std::uint64_t active_line = 0;
+  mutable std::uint64_t active_byte = 0;
   std::unordered_set<std::string_view> class_names;
+  std::unordered_set<NodeId> arrow_local_ids;
 
   struct ImportBinding {
     std::optional<NodeId> symbol;
@@ -1953,6 +1955,9 @@ struct JavaScriptResolver {
         break;
       }
     }
+
+    for (NodeId arrow_local : synres.arrow_functions)
+      arrow_local_ids.insert(arrow_local);
 
     for (const RawBinding &binding : synres.bindings) {
       std::string scope;
@@ -2257,39 +2262,57 @@ struct JavaScriptResolver {
     const RawBinding *best = nullptr;
     std::uint64_t best_span = std::numeric_limits<std::uint64_t>::max();
     std::uint64_t best_line = 0;
+    std::uint64_t best_column = 0;
 
     for (const RawBinding *binding : binding_it->second) {
       if (!binding)
         continue;
 
-      const bool has_range =
+      const bool has_byte_range =
+          binding->scope_start_byte != 0 || binding->scope_end_byte != 0;
+      const bool has_line_range =
           binding->scope_start_line != 0 || binding->scope_end_line != 0;
 
-      if (has_range && active_line != 0 && use_line &&
+      if (use_line && active_byte != 0 && has_byte_range &&
+          (active_byte < binding->scope_start_byte ||
+           active_byte > binding->scope_end_byte))
+        continue;
+
+      if (use_line && active_line != 0 && has_line_range && !has_byte_range &&
           (active_line < binding->scope_start_line ||
            active_line > binding->scope_end_line))
         continue;
 
-      const std::uint64_t span =
-          has_range ? (binding->scope_end_line >= binding->scope_start_line
-                           ? binding->scope_end_line - binding->scope_start_line
-                           : 0)
-                    : std::numeric_limits<std::uint64_t>::max();
+      std::uint64_t span = std::numeric_limits<std::uint64_t>::max();
+
+      if (has_byte_range) {
+        span = binding->scope_end_byte >= binding->scope_start_byte
+                   ? binding->scope_end_byte - binding->scope_start_byte
+                   : 0;
+      } else if (has_line_range) {
+        span = binding->scope_end_line >= binding->scope_start_line
+                   ? binding->scope_end_line - binding->scope_start_line
+                   : 0;
+      }
+
+      const std::uint64_t line = binding->location.line;
+      const std::uint64_t column = binding->location.column;
 
       if (!best || span < best_span ||
           (span == best_span &&
-           (active_line == 0 || binding->location.line <= active_line) &&
-           binding->location.line >= best_line)) {
+           (line > best_line ||
+            (line == best_line && column >= best_column)))) {
         best = binding;
         best_span = span;
-        best_line = binding->location.line;
+        best_line = line;
+        best_column = column;
       }
     }
 
     if (best)
       return best;
 
-    if (active_line == 0)
+    if (active_line == 0 && active_byte == 0)
       return binding_it->second.back();
 
     return nullptr;
@@ -2400,10 +2423,57 @@ struct JavaScriptResolver {
     }
 
     if (source.kind == NodeKind::Function) {
-      auto id = local_graph_id(source.qualified_name);
+      std::string current = source.qualified_name;
 
-      if (id && node_has_contains_kind(*id, NodeKind::Method))
-        return id;
+      while (!current.empty()) {
+        auto kind_it = local_kinds.find(current);
+
+        if (kind_it != local_kinds.end() && kind_it->second == NodeKind::Class)
+          return local_graph_id(current);
+
+        if (kind_it != local_kinds.end() &&
+            kind_it->second == NodeKind::Method) {
+          const auto dot = current.rfind('.');
+
+          if (dot == std::string::npos)
+            return std::nullopt;
+
+          const std::string owner_qname = current.substr(0, dot);
+
+          if (auto owner_kind = local_kinds.find(owner_qname);
+              owner_kind != local_kinds.end() &&
+              (owner_kind->second == NodeKind::Class ||
+               owner_kind->second == NodeKind::Function ||
+               owner_kind->second == NodeKind::Variable))
+            return local_graph_id(owner_qname);
+
+          return std::nullopt;
+        }
+
+        if (kind_it != local_kinds.end() &&
+            kind_it->second == NodeKind::Function) {
+          auto local = local_by_qname.find(current);
+
+          if (local == local_by_qname.end())
+            return std::nullopt;
+
+          if (!arrow_local_ids.contains(local->second)) {
+            auto id = local_graph_id(current);
+
+            if (id && node_has_contains_kind(*id, NodeKind::Method))
+              return id;
+
+            return std::nullopt;
+          }
+        }
+
+        const auto dot = current.rfind('.');
+
+        if (dot == std::string::npos)
+          break;
+
+        current.resize(dot);
+      }
     }
 
     return std::nullopt;
@@ -2792,9 +2862,49 @@ struct JavaScriptResolver {
     }
 
     if ((literal.kind == RawContainerKind::Array ||
-         literal.kind == RawContainerKind::Set ||
-         literal.kind == RawContainerKind::Map) &&
-        !literal.element_target.empty()) {
+         literal.kind == RawContainerKind::Set) &&
+        !literal.properties.empty()) {
+      std::optional<NodeId> chosen;
+      bool ambiguous = false;
+
+      for (const RawCallArgumentProperty &property : literal.properties) {
+        std::unordered_set<const RawBinding *> local_visited = visited;
+        RawBinding value_binding{};
+        value_binding.scope_local = scope;
+        value_binding.target = property.target;
+        value_binding.is_call = property.is_call;
+        value_binding.is_new = property.is_new;
+        auto element = resolve_binding_target_type(
+            &value_binding, is_reference_target, local_visited);
+
+        if (!element) {
+          ambiguous = true;
+          break;
+        }
+
+        const Node *node = graph.node(*element);
+
+        if (!node || node->kind == NodeKind::File) {
+          ambiguous = true;
+          break;
+        }
+
+        if (!chosen)
+          chosen = *element;
+        else if (*chosen != *element) {
+          ambiguous = true;
+          break;
+        }
+      }
+
+      if (ambiguous)
+        info.element = kInvalidNodeId;
+      else if (chosen)
+        info.element = *chosen;
+    } else if ((literal.kind == RawContainerKind::Array ||
+                literal.kind == RawContainerKind::Set ||
+                literal.kind == RawContainerKind::Map) &&
+               !literal.element_target.empty()) {
       std::unordered_set<const RawBinding *> local_visited = visited;
       RawBinding value_binding{};
       value_binding.scope_local = scope;
@@ -2932,15 +3042,17 @@ struct JavaScriptResolver {
       return std::nullopt;
     }
 
-    if (const RawBinding *binding = find_binding(target, context_local))
-      return resolve_binding_container(binding, visited);
-
     if (auto param = find_parameter_qname(target, context_local)) {
       auto info = inferred_param_containers.find(*param);
 
       if (info != inferred_param_containers.end())
         return info->second;
+
+      return std::nullopt;
     }
+
+    if (const RawBinding *binding = find_binding(target, context_local))
+      return resolve_binding_container(binding, visited);
 
     return std::nullopt;
   }
@@ -2956,16 +3068,25 @@ struct JavaScriptResolver {
     if (!local_visited.insert(binding).second)
       return std::nullopt;
 
-    if (binding->destructure_rest && !binding->destructure_source.empty()) {
+    if (binding->destructure_rest &&
+        (!binding->destructure_source.empty() ||
+         binding->container.kind != RawContainerKind::None)) {
       std::unordered_set<const RawBinding *> source_visited = local_visited;
       std::optional<ContainerInfo> source;
 
-      if (binding->is_call && !binding->is_new)
-        source = resolve_call_result_container(
-            binding->destructure_source, binding->scope_local, source_visited);
-      else
-        source = resolve_expression_container(
-            binding->destructure_source, binding->scope_local, source_visited);
+      if (!binding->destructure_source.empty()) {
+        if (binding->is_call && !binding->is_new)
+          source = resolve_call_result_container(binding->destructure_source,
+                                                 binding->scope_local,
+                                                 source_visited);
+        else
+          source = resolve_expression_container(binding->destructure_source,
+                                                binding->scope_local,
+                                                source_visited);
+      } else {
+        source = resolve_container_literal(
+            binding->container, binding->scope_local, source_visited);
+      }
 
       if (source)
         return source;
@@ -3290,16 +3411,37 @@ struct JavaScriptResolver {
     if (!binding || !visited.insert(binding).second)
       return std::nullopt;
 
-    if (!binding->destructure_source.empty()) {
+    if (binding->self_local != kInvalidNodeId &&
+        binding->self_local < synres.nodes.size()) {
+      auto id =
+          local_graph_id(synres.nodes[binding->self_local].qualified_name);
+
+      if (id) {
+        const Node *node = graph.node(*id);
+
+        if (node && predicate(node->kind))
+          return id;
+      }
+
+      return std::nullopt;
+    }
+
+    if (!binding->destructure_source.empty() ||
+        binding->container.kind != RawContainerKind::None) {
       std::unordered_set<const RawBinding *> local_visited = visited;
       std::optional<ContainerInfo> info;
 
-      if (binding->is_call && !binding->is_new)
-        info = resolve_call_result_container(
-            binding->destructure_source, binding->scope_local, local_visited);
-      else
-        info = resolve_expression_container(
-            binding->destructure_source, binding->scope_local, local_visited);
+      if (!binding->destructure_source.empty()) {
+        if (binding->is_call && !binding->is_new)
+          info = resolve_call_result_container(
+              binding->destructure_source, binding->scope_local, local_visited);
+        else
+          info = resolve_expression_container(
+              binding->destructure_source, binding->scope_local, local_visited);
+      } else {
+        info = resolve_container_literal(binding->container,
+                                         binding->scope_local, local_visited);
+      }
 
       if (!info)
         return std::nullopt;
@@ -3487,9 +3629,23 @@ struct JavaScriptResolver {
       return resolve_target(target, context_local, predicate);
     }
 
+    if (auto param_qname = find_parameter_qname(target, context_local)) {
+      auto inferred = inferred_param_types.find(*param_qname);
+
+      if (inferred != inferred_param_types.end()) {
+        const Node *type_node = graph.node(inferred->second);
+
+        if (type_node && predicate(type_node->kind))
+          return inferred->second;
+      }
+
+      return std::nullopt;
+    }
+
     if (const RawBinding *binding = find_binding(target, context_local)) {
       if (!binding->target.empty() || !binding->destructure_source.empty() ||
-          !binding->chain.empty()) {
+          !binding->chain.empty() ||
+          binding->container.kind != RawContainerKind::None) {
         if (auto id = resolve_binding_target_type(binding, predicate, visited))
           return id;
 
@@ -3752,10 +3908,19 @@ struct JavaScriptResolver {
         current.container =
             resolve_expression_container(base, context_local, visited);
 
-        if (!current.container) {
+        const bool object_without_fields =
+            current.container &&
+            current.container->kind == RawContainerKind::Object &&
+            current.container->fields.empty();
+
+        if (!current.container || object_without_fields) {
           std::unordered_set<const RawBinding *> type_visited;
           current.symbol = resolve_expression_type(
               base, context_local, is_reference_target, type_visited);
+
+          if (!current.symbol)
+            current.symbol =
+                resolve_target(base, context_local, is_reference_target);
         }
       }
     }
@@ -3785,37 +3950,40 @@ struct JavaScriptResolver {
           if (current.container->kind == RawContainerKind::Object) {
             auto field = current.container->fields.find(step.name);
 
-            if (field == current.container->fields.end())
+            if (field != current.container->fields.end()) {
+              current.symbol = field->second;
+              current.container.reset();
+              continue;
+            }
+
+            if (!current.symbol)
               return std::nullopt;
 
-            current.symbol = field->second;
             current.container.reset();
-            continue;
-          }
-
-          if ((current.container->kind == RawContainerKind::Map ||
-               current.container->kind == RawContainerKind::Set ||
-               current.container->kind == RawContainerKind::Array) &&
-              (step.name == "get" || step.name == "values" ||
-               step.name == "entries")) {
+          } else if ((current.container->kind == RawContainerKind::Map ||
+                      current.container->kind == RawContainerKind::Set ||
+                      current.container->kind == RawContainerKind::Array) &&
+                     (step.name == "get" || step.name == "values" ||
+                      step.name == "entries")) {
             current.pending_member = step.name;
             continue;
-          }
-
-          if ((current.container->kind == RawContainerKind::Array ||
-               current.container->kind == RawContainerKind::Set ||
-               current.container->kind == RawContainerKind::Map) &&
-              !step.name.empty() &&
-              std::all_of(
-                  step.name.begin(), step.name.end(),
-                  [](unsigned char c) { return std::isdigit(c) != 0; }) &&
-              current.container->element != kInvalidNodeId) {
+          } else if ((current.container->kind == RawContainerKind::Array ||
+                      current.container->kind == RawContainerKind::Set ||
+                      current.container->kind == RawContainerKind::Map) &&
+                     !step.name.empty() &&
+                     std::all_of(step.name.begin(), step.name.end(),
+                                 [](unsigned char c) {
+                                   return std::isdigit(c) != 0;
+                                 }) &&
+                     current.container->element != kInvalidNodeId) {
             current.symbol = current.container->element;
             current.container.reset();
             continue;
+          } else if (current.symbol) {
+            current.container.reset();
+          } else {
+            return std::nullopt;
           }
-
-          return std::nullopt;
         }
 
         if (!current.symbol)
@@ -4553,6 +4721,7 @@ struct JavaScriptResolver {
           continue;
 
         active_line = ref.location.line;
+        active_byte = ref.byte_offset;
         auto callee = resolve_call(ref);
 
         if (!callee)
@@ -4804,6 +4973,7 @@ struct JavaScriptResolver {
       }
 
       active_line = 0;
+      active_byte = 0;
 
       for (const RawPropertyAssignment &assignment :
            synres.property_assignments) {
@@ -4876,6 +5046,7 @@ struct JavaScriptResolver {
           continue;
 
         active_line = ref.location.line;
+        active_byte = ref.byte_offset;
         const auto dot = ref.target.rfind('.');
 
         if (dot == std::string::npos || dot == 0 ||
@@ -5034,6 +5205,7 @@ struct JavaScriptResolver {
 
     for (const RawRef &ref : synres.unresolved_refs) {
       active_line = ref.location.line;
+      active_byte = ref.byte_offset;
       std::optional<NodeId> target;
 
       switch (ref.kind) {

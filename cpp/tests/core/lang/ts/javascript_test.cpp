@@ -1923,3 +1923,121 @@ export function run() {
   CHECK(has_edge(g, "app.js", "node_modules/pkg/dist/index.js",
                  EdgeKind::Imports));
 }
+
+TEST_CASE("JavaScript scopes: parameters shadow outer bindings and blocks") {
+  TempRepo repo("scopes-shadow");
+  repo.write("app.js", R"(class A { run() {} }
+class B { run() {} }
+const x = new A();
+function useParam(x) { x.run(); }
+function callParam() { useParam(new B()); }
+function oneLine() { const y = new A(); { const y = new B(); y.run(); } y.run(); }
+function caught() { const e = new A(); try { throw 1; } catch (e) { e.run(); } }
+)");
+
+  Graph graph = build_repo_graph(repo);
+
+  CHECK(has_edge(graph, "app.useParam", "app.B.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "app.useParam", "app.A.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.oneLine", "app.A.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.oneLine", "app.B.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "app.caught", "app.A.run", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript containers: literal destructuring and ambiguity") {
+  TempRepo repo("containers-destruct");
+  repo.write("app.js", R"(class A { run() {} }
+class B { run() {} }
+function obj() {
+  const { x } = { x: new A() };
+  x.run();
+}
+function arr() {
+  const [a] = [new A()];
+  a.run();
+}
+function het() {
+  const [a, b] = [new A(), new B()];
+  b.run();
+}
+function hetIndex() {
+  const arr = [new A(), new B()];
+  arr[1].run();
+}
+)");
+
+  Graph graph = build_repo_graph(repo);
+
+  CHECK(has_edge(graph, "app.obj", "app.A.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.arr", "app.A.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "app.het", "app.A.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "app.het", "app.B.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "app.hetIndex", "app.A.run", EdgeKind::Calls));
+  CHECK_FALSE(has_edge(graph, "app.hetIndex", "app.B.run", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript arrow returns, object chains and lexical this") {
+  TempRepo repo("arrows-chains");
+  repo.write("app.js", R"(class A { run() {} }
+const make = () => new A();
+const obj = {
+  go: () => new A(),
+  method() { return new A(); }
+};
+function direct() { make().run(); }
+function objGo() { obj.go().run(); }
+function objMethod() { obj.method().run(); }
+function named() {
+  const f = function fact(n) { if (n) fact(n - 1); };
+  f(2);
+}
+class C {
+  method() {
+    const inner = () => this.helper();
+    inner();
+  }
+  helper() {}
+}
+function useC() { new C().method(); }
+)");
+
+  Graph graph = build_repo_graph(repo);
+
+  CHECK(has_edge(graph, "app.direct", "app.A.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.objGo", "app.A.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.objMethod", "app.A.run", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.named.f", "app.named.f", EdgeKind::Calls));
+  CHECK(has_edge(graph, "app.C.method.inner", "app.C.helper", EdgeKind::Calls));
+}
+
+TEST_CASE("JavaScript incremental cross-file inference matches fresh build") {
+  TempRepo repo("incremental-inference");
+  repo.write("lib.js", R"(export class A { run() {} }
+export class B { run() {} }
+)");
+  repo.write("target.js", R"(export function use(x) { x.run(); }
+)");
+  repo.write("caller.js", R"(import { A } from './lib.js';
+import { use } from './target.js';
+export function callIt() { use(new A()); }
+)");
+
+  IndexOptions opts{repo.path, repo.path / ".qdcg", ""};
+  auto update = build_full(opts);
+  REQUIRE(update.result.status == BuildStatus::Built);
+  REQUIRE(commit_snapshot(opts, update.graph, update.result).status ==
+          BuildStatus::Built);
+  CHECK(has_edge(update.graph, "target.use", "lib.A.run", EdgeKind::Calls));
+
+  repo.write("caller.js", R"(import { B } from './lib.js';
+import { use } from './target.js';
+export function callIt() { use(new B()); }
+)");
+
+  auto incremental = build_incremental(opts);
+  REQUIRE(incremental.result.status == BuildStatus::Reindexed);
+  CHECK_FALSE(
+      has_edge(incremental.graph, "target.use", "lib.A.run", EdgeKind::Calls));
+  CHECK(
+      has_edge(incremental.graph, "target.use", "lib.B.run", EdgeKind::Calls));
+}
