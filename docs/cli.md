@@ -5,7 +5,7 @@
 ## Usage
 
 ```text
-qdcg [--list-queries] <command> [options]
+qdcg [--list-queries] [--install-skill [--repo PATH]] <command> [options]
 ```
 
 Commands:
@@ -46,7 +46,7 @@ Arguments:
 - `symbol`: symbol name, qualified name, file path, or `path:line`, depending on the operation. For `find_most_called`, use `""`, `"*"`, or `"."` for all files, or a file path, module name, or directory path to scope results.
 - `-c`, `--context`: snippet context lines for snippet-bearing queries:
   - `-1` disables snippets
-  - `0` returns only the matching line
+  - `0` uses the stored definition/edge snippet (the node's line range, or the edge line)
   - positive values add surrounding lines
 
   For `call_graph`, `context` sets traversal depth. For `find_dependents` and `impact_analysis`, it sets max dependency depth. For `find_most_called`, it sets the top-N limit (`0` uses the default of `10`; negative values are invalid).

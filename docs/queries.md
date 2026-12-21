@@ -3,7 +3,7 @@
 Run queries with:
 
 ```bash
-qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT]
+qdcg query <qop> <symbol> [--repo PATH] [-c CONTEXT] [--filter EXPR]
 ```
 
 Use the following command to list all query operations from the CLI:
@@ -37,7 +37,7 @@ Find a definition by exact qualified name, then fall back to fuzzy name matching
 qdcg query find_def pkg.module.function -c 2
 ```
 
-Returns definitions with file, name, line/start line, end line, node kind, qualified name, and an optional snippet.
+Returns definitions with file, name, line/start line, end line, node kind, qualified name, visibility, modifiers, decorators, and an optional snippet controlled by `--context` (`-1` disables snippets, `0` uses the stored definition snippet, positive values add surrounding lines).
 
 ## `find_symbols`
 
@@ -48,7 +48,7 @@ qdcg query find_symbols '^parse'
 qdcg query find_symbols 'pkg\\.module\\.Handler.*'
 ```
 
-Returns all matching non-file symbol nodes as `nodes`, including file, definition line, name, qualified name, kind, visibility, and modifiers. Matching is performed against the symbol name only, using case-sensitive ECMAScript regex syntax. Results are sorted by file, line, and qualified name. Invalid regexes return an error response.
+Returns all matching non-file symbol nodes as `nodes`, including file, definition line, name, qualified name, kind, visibility, modifiers, and decorators. Matching is performed against the symbol name only, using case-sensitive ECMAScript regex syntax. Results are sorted by file, line, and qualified name. Invalid regexes return an error response.
 
 ## `find_decorated`
 
@@ -87,7 +87,7 @@ qdcg query find_refs pkg.module.function \
   --filter '[].{file,references: [references[].{line,kind,snippet}]}'
 ```
 
-Returns semantic references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet; structural `contains`/`defines` edges are excluded. JavaScript JSX component usages appear as `references` edges. `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
+Returns semantic references grouped by file. Each reference includes the exact edge-location line, edge kind, and optional snippet; structural `contains`/`defines` edges are excluded. JavaScript JSX component usages appear as `references` edges. `--context -1` disables snippets; `context == 0` uses the stored edge snippet when available; positive context reads the file; old snapshots without edge locations fall back to the source node start line.
 
 ## `find_callers`
 
@@ -118,7 +118,7 @@ qdcg query find_importers pkg.module
 qdcg query find_importers ./path/to/file
 ```
 
-Accepts file paths and Python or JavaScript/JSX module names. Returns importing files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers.
+Accepts file paths and Python or JavaScript/JSX module names. Returns importing files as `nodes`, with file, name, qualified name, kind, visibility, modifiers, and `import_lines` containing the import statement line numbers.
 
 Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM and CommonJS paths, path aliases (`tsconfig.json`/`jsconfig.json`), package.json `imports`, workspace/self packages, and indexed `node_modules`/bare packages via package `exports`/`module`/`main`, plus `export ... from` / `module.exports = require(...)` re-export sources. External packages whose files are not indexed are omitted.
 
@@ -131,7 +131,7 @@ qdcg query find_imports pkg.module
 qdcg query find_imports ./path/to/file
 ```
 
-Accepts file paths and Python or JavaScript/JSX module names. Returns imported files as `nodes`, with file, name, qualified name, kind, and `import_lines` containing the import statement line numbers in the source file.
+Accepts file paths and Python or JavaScript/JSX module names. Returns imported files as `nodes`, with file, name, qualified name, kind, visibility, modifiers, and `import_lines` containing the import statement line numbers in the source file.
 
 Only imports that resolve to indexed repository files are represented. JS/JSX imports resolve relative ESM and CommonJS paths, path aliases (`tsconfig.json`/`jsconfig.json`), package.json `imports`, workspace/self packages, and indexed `node_modules`/bare packages via package `exports`/`module`/`main`, plus `export ... from` / `module.exports = require(...)` re-export sources. External packages whose files are not indexed are omitted.
 
@@ -213,7 +213,7 @@ Built on `find_dependents`: `context` is max depth (`0` defaults to `3`; negativ
 - `symbol`, `depth`
 - `targets`: depth-0 seed nodes (`file`, `line`, `end_line`, `name`, `qualified_name`, `kind`)
 - `direct_dependents` / `transitive_dependents`: each includes `depth` and `relations`: `[{kind, line, column, to}]`, where `to` is the dependency's qualified name
-- `affected_files`: `[{file, count, max_depth, kinds}]` aggregated from dependent files only
+- `affected_files`: `[{file, count, max_depth, kinds}]` aggregated from dependent files only (`count` is the number of dependent nodes in that file, not the number of edges)
 - `module_importers`: `[{file, depth}]`, file-level reverse `Imports` traversal from the target definition file(s) up to the same depth limit (labeled separately because it is module-level, not symbol-level, impact)
 - `summary`: `{direct_count, transitive_count, file_count, module_importer_count, edge_kinds}`
 
@@ -237,7 +237,7 @@ Find the innermost class, function, or method containing a file line.
 qdcg query find_enclosing_symbol path/to/file.py:42 -c 2
 ```
 
-The symbol argument must use the form `<path>:<line>`. Paths are normalized before matching against indexed files. Returns `nodes` containing zero or one node with file, start line, end line, name, qualified name, kind, visibility, modifiers, and an optional snippet controlled by `--context`. Variables, parameters, and file nodes are ignored. Invalid locations return an error response.
+The symbol argument must use the form `<path>:<line>`. Paths are normalized before matching against indexed files. Returns `nodes` containing zero or one node with file, line, start line, end line, name, qualified name, kind, visibility, modifiers, decorators, and an optional snippet controlled by `--context`. Variables, parameters, and file nodes are ignored. Invalid locations return an error response.
 
 ## `file_summary`
 
@@ -248,7 +248,7 @@ qdcg query file_summary path/to/file.py
 qdcg query file_summary pkg.module
 ```
 
-Accepts a file path or Python/JavaScript/JSX module name. Returns `file`, `name`, `line_count`, `imports` (`file` plus `import_lines`), and top-level `symbols` with line range, name, qualified name, kind, visibility, and modifiers. Nested classes, methods, parameters, and local variables are excluded using the graph's `Contains` ownership edges. External/unresolved imports are omitted. Unknown files return an empty summary, and `--context` is ignored.
+Accepts a file path or Python/JavaScript/JSX module name. Returns `file`, `name`, `line_count`, `imports` (`file` plus `import_lines`), and top-level `symbols` with file, line range, name, qualified name, kind, visibility, modifiers, and decorators. Nested classes, methods, parameters, and local variables are excluded using the graph's `Contains` ownership edges. External/unresolved imports are omitted. Unknown files return an empty summary, and `--context` is ignored.
 
 ## `symbol_context`
 
