@@ -23,7 +23,7 @@ Required for the native build:
 
 For the Python CLI and integration tests:
 
-- Python 3.13+
+- Python 3.10+
 - uv
 
 ## Build

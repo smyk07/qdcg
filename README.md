@@ -6,7 +6,7 @@ Supported Languages: Python, JavaScript/JSX
 
 ## Install
 
-Requires Python 3.13 or newer.
+Requires Python 3.10 or newer.
 
 ```bash
 pip install qdcg
@@ -44,7 +44,7 @@ qdcg query find_def pkg.module.function
 
 ## Documentation
 
-[Documentation index available here](https://github.com/smyk07/qdcg/blob/v0.0.1/docs/README.md)
+[Documentation index available here](https://github.com/smyk07/qdcg/blob/v0.0.2/docs/README.md)
 
 ---
 

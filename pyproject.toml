@@ -1,6 +1,6 @@
 [project]
 name = "qdcg"
-version = "0.0.1"
+version = "0.0.2"
 authors = [
   { name="Samyak", email="samyak.bambole07@gmail.com" },
   { name="Saransh", email="osaka242128@gmail.com" },
@@ -18,7 +18,7 @@ classifiers = [
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: C++",
-  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.10",
 ]
 
 [project.urls]
